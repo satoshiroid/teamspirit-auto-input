@@ -190,6 +190,17 @@ function splitSocials(day) {
   const isPost = s => clientEndMin != null && toMin(s.start) != null && toMin(s.start) >= clientEndMin;
   return { all, postwork: all.filter(isPost), midday: all.filter(s => !isPost(s)) };
 }
+// みなし時間（勤務報告または旅費交通費精算を行う業務）: 最後の業務終了の直後に day.__minashi 分を計上する。
+function fmtHM(m) { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
+function minashiRange(day) {
+  const { postwork } = splitSocials(day);
+  const lastEnd = postwork.length ? normTime(postwork[postwork.length - 1].end) : normTime(day.end);
+  const mm = Number(day.__minashi) || 0;
+  const le = toMin(lastEnd);
+  return { lastEnd, minEnd: (mm > 0 && le != null) ? fmtHM(le + mm) : null };
+}
+const MINASHI_JOB = '勤務報告または旅費交通費精算';
+
 function durMin(s) { const a = toMin(s.start), b = toMin(s.end); return (a != null && b != null) ? Math.max(0, b - a) : 0; }
 
 // 勤務時間入力ダイアログに「不就労」休憩を1つ追加する。既に同じ時間帯があればスキップ。
@@ -218,6 +229,32 @@ async function addFusyuroBreak(dlg, frame, bStart, bEnd, log, label) {
   }
 }
 
+// 工数が実際に入っているか。TeamSpiritが退勤保存時に勤務報告(みなし)5分を自動で付けるため、
+// 工数表示が5分以下＝みなし分のみの日は「未入力」とみなす。
+async function hasRealKousu(row) {
+  const el = row.locator('[data-testid="timesheet-pc__daily-summary-button__task-time"]');
+  if (!(await el.count())) return false;
+  const t = (await el.first().innerText().catch(() => '')).trim();
+  const m = /(\d{1,3}):(\d{2})/.exec(t);
+  if (!m) return true;
+  return (+m[1]) * 60 + (+m[2]) > 5;
+}
+
+// 工数(デイリーサマリー)を開く。読込スピナーや固定ヘッダーにクリックが遮られるため、
+// スピナー消失を待ってからJSクリックする。
+async function waitSpinner(frame, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const n = await frame.locator('.commons-spinner').evaluateAll(els => els.filter(e => e.offsetParent !== null).length).catch(() => 0);
+    if (!n) return;
+    await sleep(400);
+  }
+}
+async function openSummary(frame, row) {
+  await waitSpinner(frame);
+  await row.locator('[data-testid="timesheet-pc__daily-summary-button"]').first().evaluate(el => el.click());
+}
+
 async function doAttendance(frame, row, day, log) {
   // 既入力の保持: 出勤・退勤とも時刻が入っていれば触らない
   const stCell = (await row.locator('.timesheet-pc-main-content-timesheet-daily-row__col-start-time').innerText().catch(() => '')).trim();
@@ -234,7 +271,9 @@ async function doAttendance(frame, row, day, log) {
   const clientEnd = normTime(day.end); // 客先退勤（OCR値）
   // 業務後の社内業務(postwork)だけが退勤・不就労に影響する。業務中(個人面談等)は退勤を変えない。
   const { postwork } = splitSocials(day);
-  const en = postwork.length ? normTime(postwork[postwork.length - 1].end) : clientEnd;
+  // 退勤 = 最後の業務終了（業務後の社内業務があればその終了）＋ みなし時間（勤務報告。既定5分）
+  const { lastEnd, minEnd } = minashiRange(day);
+  const en = minEnd || lastEnd;
   // 出勤→Tab、退勤→Tab（最後の欄が未確定で保存される問題を防ぐ）
   let times = dlg.locator('input.commons-fields-att-time-field');
   await times.nth(0).click({ timeout: 5000 });
@@ -359,13 +398,13 @@ async function doKousu(frame, page, row, day, cfg, log) {
   const middayMin = midday.reduce((s, x) => s + durMin(x), 0);
   // 既入力の保持: 工数実績が既に入っている日（工数リンクに時間表示あり）は客先分に触らない。
   // ただし社内業務の指定があれば、社内業務の工数だけ確認して欠けている分を追記する。
-  if (await row.locator('[data-testid="timesheet-pc__daily-summary-button__task-time"]').count()) {
+  if (await hasRealKousu(row)) {
     if (!socialsAll.length) { log('  工数は入力済み（保持）'); return; }
     // 業務中(個人面談等)は客先工数の再計算が必要だが、既入力の客先工数は保持のため自動では下げられない。
     if (midday.length) log(`    ⚠ 個人面談等（業務中）は客先工数を手動で ${middayMin}分 減らし、面談分を追加してください（工数入力済みのため自動調整せず）`);
     if (!postwork.length) { log('  工数は入力済み（保持）'); return; }
     log('  工数は入力済み（保持）→ 業務後の社内業務のみ追記');
-    await row.locator('[data-testid="timesheet-pc__daily-summary-button"]').click({ timeout: 6000 });
+    await openSummary(frame, row);
     await sleep(3500);
     await frame.locator('[class*="TaskRowWrapper"]').first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
     for (const s of postwork) await setShanaiKousu(frame, s, log);
@@ -382,7 +421,7 @@ async function doKousu(frame, page, row, day, cfg, log) {
     else { await sleep(1200); log('  工数 保存（社内業務を追記）'); }
     return;
   }
-  await row.locator('[data-testid="timesheet-pc__daily-summary-button"]').click({ timeout: 6000 });
+  await openSummary(frame, row);
   await sleep(3500);
   // 主ジョブ行を確保（無ければ自動追加。月替わりの受注伝票変更にも追従）
   const jobKey = await ensureJobRow(frame, cfg.kousu.jobMatch, log);
@@ -473,6 +512,9 @@ async function doKousu(frame, page, row, day, cfg, log) {
   for (const s of socials) {
     await setShanaiKousu(frame, s, log);
   }
+  // みなし時間（勤務報告）: 最後の業務終了〜+N分 を勤務報告ジョブに計上
+  const mr = minashiRange(day);
+  if (mr.minEnd) await setShanaiKousu(frame, { job: MINASHI_JOB, start: mr.lastEnd, end: mr.minEnd }, log);
   // 保存して閉じる。「作業時間が登録されていない」警告が出たらキャンセルして時間を入れ直す。
   // 勤務パターン未適用などのエラーが出た場合はそれを検知して報告（誤った成功扱いを防ぐ）。
   let saved = false;
@@ -543,6 +585,9 @@ async function processDays(page, days, cfg, log) {
   await sleep(800);
   const results = [];
   for (const day of days) {
+    // みなし時間（勤務報告5分）は TeamSpirit が退勤保存時に自動で付ける（退勤も+5分される）ため、
+    // ツールでは加算しない。システム側が付けなくなった場合のみ config "minashiMin" で分数を指定する。
+    day.__minashi = Number(cfg.minashiMin) || 0;
     const dayNum = parseInt(String(day.date).slice(8, 10), 10);
     log(`== ${day.date} ==`);
     let row = await findRow(frame, dayNum);
@@ -569,9 +614,9 @@ async function readCurrentSettings(page, cfg, log = () => {}) {
   await cleanupAll(frame, page);
   const rows = await frame.locator('tr.timesheet-pc-main-content-timesheet-daily-row').all();
   for (const r of rows) {
-    const hasKousu = await r.locator('[data-testid="timesheet-pc__daily-summary-button__task-time"]').count();
+    const hasKousu = await hasRealKousu(r);
     if (!hasKousu) continue;
-    await r.locator('[data-testid="timesheet-pc__daily-summary-button"]').click({ timeout: 6000 }).catch(() => {});
+    await openSummary(frame, r).catch(() => {});
     await sleep(3500);
     // 先頭行は社内業務のことがある（並び順は月により変わる）ため、
     // 全ジョブ行を走査して「6桁コードが入っている行」＝主ジョブ行を探す。
