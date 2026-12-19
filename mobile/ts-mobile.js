@@ -6,9 +6,14 @@
  */
 (function () {
   'use strict';
-  if (window.__TSM_LOADED) { window.__TSM_SHOW && window.__TSM_SHOW(); return; }
+  const VERSION = '0.1.4';
+  if (window.__TSM_LOADED) {
+    // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
+    const busy = document.querySelector('#tsm-go');
+    if ((window.TSM && window.TSM.VERSION === VERSION) || (busy && busy.disabled)) { window.__TSM_SHOW && window.__TSM_SHOW(); return; }
+    document.querySelectorAll('#tsm-root,#tsm-hud').forEach(el => el.remove());
+  }
   window.__TSM_LOADED = true;
-  const VERSION = '0.1.3';
 
   // ---------- 汎用 ----------
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -575,6 +580,7 @@
     q('#tsm-go').disabled = true; logEl.textContent = '';
     root.style.display = 'none'; // 操作中は勤務表を表示し、上部に進行状況バー
     progress.stop = false; hud.style.display = '';
+    log(`TS自動入力 v${VERSION}`);
     try { await processDays(days, cfg, log); } catch (e) { log('ERROR ' + e.message); }
     hud.style.display = 'none';
     root.style.display = ''; q('#tsm-go').disabled = false; updMonth(); q('#tsm-p').scrollTop = 0;
