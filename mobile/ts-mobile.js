@@ -1,0 +1,551 @@
+/*
+ * TeamSpirit 勤怠・工数 自動入力（スマホ版）
+ * 勤務表ページ（*.vf.force.com/apex/TimeAttendance）上で動作する。サーバー不要・端末内で完結。
+ * 設定はこの端末のブラウザ(localStorage)にのみ保存。パスワード等の認証情報は扱わない。
+ * 申請のうち「月次勤務確定」は行わない（日次の勤務時間変更申請のみ）。
+ */
+(function () {
+  'use strict';
+  if (window.__TSM_LOADED) { window.__TSM_SHOW && window.__TSM_SHOW(); return; }
+  window.__TSM_LOADED = true;
+  const VERSION = '0.1.2';
+
+  // ---------- 汎用 ----------
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const vis = el => !!el && el.offsetParent !== null;
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const txt = el => ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  async function waitFor(fn, ms = 10000, step = 200) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { let v; try { v = fn(); } catch (e) { v = null; } if (v) return v; await sleep(step); }
+    return null;
+  }
+  async function waitSpinner(ms = 15000) { await waitFor(() => !$$('.commons-spinner').some(vis), ms); }
+  function click(el) {
+    if (!el) return false;
+    const o = { bubbles: true, cancelable: true, view: window };
+    try { el.dispatchEvent(new PointerEvent('pointerdown', o)); } catch (e) {}
+    el.dispatchEvent(new MouseEvent('mousedown', o));
+    try { el.dispatchEvent(new PointerEvent('pointerup', o)); } catch (e) {}
+    el.dispatchEvent(new MouseEvent('mouseup', o));
+    el.click();
+    return true;
+  }
+  function setValue(input, v) {
+    input.focus();
+    const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, v);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function commit(input) {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, bubbles: true }));
+    input.blur();
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  }
+  function pressEnter(input) {
+    for (const t of ['keydown', 'keypress', 'keyup']) input.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  }
+  function selectValue(sel, v) {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, v);
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const leafByText = (text, root = document, exact = true) =>
+    $$('*', root).filter(e => e.children.length === 0 && vis(e)).filter(e => exact ? txt(e) === text : txt(e).includes(text));
+  const btnByText = (text, root = document, exact = true) =>
+    $$('button', root).filter(vis).filter(b => exact ? txt(b) === text : txt(b).includes(text));
+
+  function normTime(s) {
+    s = String(s || '').trim().replace('：', ':');
+    if (/^\d{1,2}:\d{2}$/.test(s)) { const [h, m] = s.split(':'); return String(+h).padStart(2, '0') + ':' + m; }
+    const d = s.replace(/\D/g, '');
+    if (d.length === 3) return '0' + d[0] + ':' + d.slice(1);
+    if (d.length === 4) return d.slice(0, 2) + ':' + d.slice(2);
+    return s;
+  }
+  const toMin = t => { const m = /^(\d{1,2}):(\d{2})$/.exec(normTime(t)); return m ? (+m[1]) * 60 + (+m[2]) : null; };
+  const fmt = m => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+  function computeWork(start, end, brk) {
+    const s = toMin(start), e0 = toMin(end); if (s == null || e0 == null) return '';
+    let e = e0; if (e < s) e += 1440;
+    let bs = 720, be = 780;
+    if (brk) { const a = toMin(brk.start), b = toMin(brk.end); if (a != null && b != null) { bs = a; be = b; } }
+    return fmt(Math.max(0, (e - s) - Math.max(0, Math.min(e, be) - Math.max(s, bs))));
+  }
+
+  // ---------- 設定（この端末のlocalStorageのみ） ----------
+  const FAV_KEYS = ['製品分野', '業務区分', '業務種別_技術要素１', '業務種別_技術要素２', '業務種別_技術要素3', 'アウトプット名称'];
+  const SHANAI_JOBS = [
+    { label: '労務懇談会', match: '社内業務_労務懇談会' },
+    { label: '定期健康診断', match: '社内業務_定期健康診断' },
+    { label: '代表者連絡会', match: '社内業務_代表者連絡会' },
+    { label: '客先所定内移動時間', match: '客先所定内移動時間' },
+    { label: '個人面談', match: '社内業務_個人面談' },
+  ];
+  const KINMU = ['出社', '在宅：客先業務', '在宅：社内業務のみ', 'その他'];
+  const CFG_KEY = 'tsm.config.v1';
+  const defCfg = () => ({ jobMatch: '', favorites: {}, picklists: { 知識: '', 技能: '' }, kinmuBasho: '', gyomuNaiyo: '', dailyRequest: true });
+  const loadCfg = () => { try { return Object.assign(defCfg(), JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) { return defCfg(); } };
+  const saveCfg = c => { try { localStorage.setItem(CFG_KEY, JSON.stringify(c)); } catch (e) {} };
+
+  // ---------- 勤務表の操作 ----------
+  const ROW = 'tr.timesheet-pc-main-content-timesheet-daily-row';
+  const BASE = '.timesheet-pc-main-content-timesheet-display-field-layout-item-row';
+  function findRow(day) {
+    return $$(ROW).find(r => { const em = r.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-date em'); return em && em.textContent.trim() === String(day); });
+  }
+  const shownMonthLabel = () => { const s = $$('select').find(s => [...s.options].some(o => /年.*月/.test(o.text))); return s ? s.options[s.selectedIndex].text : ''; };
+  const shownMonth = () => { const s = $$('select').find(s => [...s.options].some(o => /年.*月/.test(o.text))); return s ? s.value.slice(0, 7) : ''; };
+  const modal = title => $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(d => !title || txt(d).includes(title)).pop();
+
+  async function cleanup() {
+    for (let k = 0; k < 5; k++) {
+      let acted = false;
+      for (const t of ['キャンセル', '閉じる']) for (const b of btnByText(t)) { click(b); acted = true; await sleep(350); }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      if (!acted) break;
+      await sleep(350);
+    }
+  }
+
+  async function chooseOption(text) {
+    const opt = await waitFor(() => $$('[role="option"],[class*="Option"],li').filter(vis).find(o => txt(o) === text) || leafByText(text).pop(), 4000);
+    if (opt) { click(opt); await sleep(500); return true; }
+    return false;
+  }
+
+  // 勤務時間変更申請（申請済みならスキップ）
+  async function doRequest(day, log) {
+    const row = findRow(day);
+    const btn = row && row.querySelector('button[class*="timesheet-request-button"]');
+    if (!btn) { log('  申請: ＋ボタンなし（スキップ）'); return; }
+    click(btn);
+    let item = null;
+    for (let i = 0; i < 8 && !item; i++) {
+      await sleep(900);
+      item = $$('[class*="daily-att-request-dialog-menu__item"]').find(e => txt(e).includes('勤務時間変更'));
+      if (!item && i === 3) click(btn);
+    }
+    if (!item) { await cleanup(); log('  申請: メニューが開けません（スキップ）'); return; }
+    click(item);
+    const dlg = await waitFor(() => $$('[class*="daily-att-request-dialog"]').filter(vis).sort((a, b) => txt(b).length - txt(a).length)[0], 8000);
+    await sleep(1500);
+    if (!dlg) { log('  申請: ダイアログなし（スキップ）'); return; }
+    if (txt(dlg).includes('申請済み')) {
+      log('  勤務時間変更: 申請済み（保持）');
+      const c = btnByText('キャンセル', dlg).pop(); c && click(c); await sleep(800); return;
+    }
+    const left = $$('button', dlg).find(b => txt(b) === '勤務時間変更'); left && click(left);
+    await sleep(2000);
+    const pat = (dlg.querySelector('input[class*="FormForPattern"]') || {}).value || '既定';
+    const ap = btnByText('申請', dlg).pop();
+    if (!ap) { log('  申請: 申請ボタンなし（スキップ）'); await cleanup(); return; }
+    click(ap); await sleep(2000);
+    for (const t of ['OK', 'はい']) { const b = btnByText(t).pop(); if (b) { click(b); await sleep(1000); } }
+    await sleep(800);
+    log(`  勤務時間変更を申請（パターン=${pat}）`);
+    const c = $$('[class*="daily-att-request-dialog"] button').filter(vis).find(b => txt(b) === 'キャンセル'); c && click(c);
+    await sleep(600);
+  }
+
+  function splitSocials(d) {
+    const ce = toMin(d.end);
+    const all = (d.shanai || []).filter(s => s && s.job && s.start && s.end).sort((a, b) => toMin(a.start) - toMin(b.start));
+    const isPost = s => ce != null && toMin(s.start) >= ce;
+    return { all, postwork: all.filter(isPost), midday: all.filter(s => !isPost(s)) };
+  }
+  const durMin = s => Math.max(0, (toMin(s.end) || 0) - (toMin(s.start) || 0));
+
+  async function addFusyuro(dlg, bs, be, log, label) {
+    bs = normTime(bs); be = normTime(be);
+    if (toMin(be) == null || toMin(bs) == null || toMin(be) <= toMin(bs)) return;
+    const ex = $$('input.commons-fields-att-time-field', dlg).map(i => i.value);
+    for (let i = 2; i + 1 < ex.length; i += 2) if (ex[i] === bs && ex[i + 1] === be) { log(`    ${label} ${bs}-${be} は入力済み`); return; }
+    const plusImg = $$('[class*="RestTime__IconButton"] img[src*="AAB4A"]', dlg).pop();
+    if (plusImg) click(plusImg.closest('[class*="RestTime__IconButton"]'));
+    await sleep(800);
+    const t = $$('input.commons-fields-att-time-field', dlg);
+    if (t.length >= ex.length + 2) {
+      setValue(t[t.length - 2], bs); commit(t[t.length - 2]); await sleep(400);
+      setValue(t[t.length - 1], be); commit(t[t.length - 1]); await sleep(400);
+      const dd = $$('[class*="DropdownButton__Button"]', dlg).pop();
+      if (dd) { click(dd); await sleep(700); await chooseOption('不就労'); }
+      log(`    ${label} ${bs}-${be} 追加`);
+    } else log(`    ⚠ ${label} ${bs}-${be} の追加に失敗（手動で入れてください）`);
+  }
+
+  async function doAttendance(day, d, log) {
+    const row = findRow(day);
+    const st = txt(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
+    const en = txt(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-end-time'));
+    if (/\d{1,2}:\d{2}/.test(st) && /\d{1,2}:\d{2}/.test(en)) { log(`  出退勤は入力済み（保持: ${st}-${en}）`); return; }
+    await waitSpinner();
+    click(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time button') || row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
+    const dlg = await waitFor(() => modal('勤務時間入力'), 8000);
+    if (!dlg) throw new Error('勤務時間入力が開きません');
+    await sleep(500);
+    const { postwork } = splitSocials(d);
+    const start = normTime(d.start);
+    const clientEnd = normTime(d.end);
+    // 退勤は客先終了（業務後の社内業務があればその終了）。みなし5分はTeamSpiritが自動で付ける。
+    const out = postwork.length ? normTime(postwork[postwork.length - 1].end) : clientEnd;
+    let t = $$('input.commons-fields-att-time-field', dlg);
+    setValue(t[0], start); commit(t[0]); await sleep(400);
+    t = $$('input.commons-fields-att-time-field', dlg);
+    setValue(t[1], out); commit(t[1]); await sleep(600);
+    if (postwork.length) { await sleep(800); await addFusyuro(dlg, clientEnd, postwork[0].start, log, '移動(不就労)'); }
+    const save = btnByText('保存', dlg).pop();
+    click(save);
+    await sleep(1500); await waitSpinner();
+    await waitFor(() => !modal('勤務時間入力'), 8000);
+    log(`  出退勤 ${start}-${out} 保存`);
+  }
+
+  function hasRealKousu(row) {
+    const el = row.querySelector('[data-testid="timesheet-pc__daily-summary-button__task-time"]');
+    if (!el) return false;
+    const m = /(\d{1,3}):(\d{2})/.exec(txt(el));
+    return !m || (+m[1]) * 60 + (+m[2]) > 5;
+  }
+  const jobRows = () => $$('[class*="TaskRowWrapper"]').filter(vis);
+  const jobRow = key => jobRows().find(w => txt(w).includes(key));
+
+  async function openSummary(day) {
+    await waitSpinner(); await sleep(1200);
+    for (let i = 0; i < 2; i++) {
+      click(findRow(day).querySelector('[data-testid="timesheet-pc__daily-summary-button"]'));
+      if (await waitFor(() => jobRows().length > 0, 10000)) { await sleep(800); return true; }
+    }
+    throw new Error('工数画面が開きません');
+  }
+
+  async function ensureJob(cfg, log) {
+    if (jobRow(cfg.jobMatch)) return cfg.jobMatch;
+    log(`    ジョブ「${cfg.jobMatch || '(未設定)'}」が一覧に無いため追加します`);
+    const add = leafByText('ジョブを追加').pop();
+    if (!add) throw new Error('「ジョブを追加」がありません');
+    click(add); await sleep(3000);
+    const dlg = modal();
+    const search = dlg.querySelector('input');
+    const term = String(cfg.jobMatch).replace(/[\d_\-]+/g, ' ').trim().split(/\s+/)[0] || '客先業務';
+    let cands = [];
+    for (const q of [...new Set([term, '客先業務'])]) {
+      setValue(search, q); pressEnter(search); await sleep(2000);
+      const cat = leafByText(q, dlg).pop(); if (cat) { click(cat); await sleep(2000); }
+      cands = [...new Set($$('*', dlg).filter(e => e.children.length === 0).map(txt).filter(t => /^\d{6,}_/.test(t)))];
+      if (cands.length) break;
+    }
+    const nameOf = s => String(s).replace(/^[\d_\-]+/, '');
+    let chosen = cands.find(c => cfg.jobMatch && (c.includes(cfg.jobMatch) || cfg.jobMatch.includes(c)))
+      || (cands.filter(c => nameOf(c) === nameOf(cfg.jobMatch)).length === 1 ? cands.find(c => nameOf(c) === nameOf(cfg.jobMatch)) : null)
+      || (cands.length === 1 ? cands[0] : null);
+    if (!chosen) { const c = btnByText('キャンセル', dlg).pop(); c && click(c); throw new Error('主ジョブが特定できません。候補: ' + (cands.join(' / ') || 'なし')); }
+    click(leafByText(chosen, dlg)[0]); await sleep(600);
+    click(btnByText('決定', dlg).pop()); await sleep(2500);
+    if (!(await waitFor(() => jobRow(chosen), 8000))) throw new Error('ジョブ追加に失敗');
+    if (chosen !== cfg.jobMatch) { log(`    主ジョブを「${chosen}」に更新`); cfg.jobMatch = chosen; saveCfg(cfg); }
+    return chosen;
+  }
+
+  async function pickFavorite(key, code, log) {
+    const fb = btnByText('お気に入りから検索').pop(); fb && click(fb); await sleep(900);
+    const s = $$('input[placeholder*="Enter"]').filter(vis).pop();
+    if (s) { setValue(s, code); pressEnter(s); await sleep(1200); }
+    const hit = $$('[class*="ResultBody"] *').filter(e => e.children.length === 0 && vis(e) && txt(e).includes(code))[0]
+      || leafByText(code, document, false).pop();
+    if (!hit) throw new Error('お気に入りに ' + code + ' がありません');
+    click(hit); await sleep(400);
+    const ok = $$('[class*="ExtendedItemHierarchyDialog__Ok"]').filter(vis).pop();
+    click(ok); await sleep(1000);
+    log(`    ${key}=${code}`);
+  }
+  const hierTitle = () => (leafByText('', document, false).map(txt).find(t => /選択$/.test(t) && t.length <= 16) || '');
+
+  async function setRange(key, start, end, log) {
+    const w = jobRow(key); if (!w) { log(`    「${key}」の行なし（スキップ）`); return; }
+    let t = $$('input.commons-fields-att-time-field', w);
+    if (t.length >= 2 && /\d/.test(t[0].value) && /\d/.test(t[1].value)) { log(`    ${key} は入力済み（保持）`); return; }
+    const mb = $$('[class*="ToggleSwitchTripleButton__Button"]', w)[0]; if (mb) { click(mb); await sleep(700); }
+    t = $$('input.commons-fields-att-time-field', w);
+    if (t.length < 2) { log(`    ⚠ ${key} の時間欄なし`); return; }
+    setValue(t[0], normTime(start)); commit(t[0]); await sleep(400);
+    setValue(t[1], normTime(end)); commit(t[1]); await sleep(400);
+    log(`    ${key} ${normTime(start)}-${normTime(end)}`);
+  }
+
+  async function saveSummary(log) {
+    for (let a = 0; a < 3; a++) {
+      const b = btnByText('保存して閉じる', document, false).pop(); click(b);
+      await sleep(2000);
+      const body = document.body.innerText;
+      if (body.includes('勤務パターンの適用')) {
+        log('  勤務パターンがまだ反映されていません'); await cleanup(); return 'pattern'; }
+      if (body.includes('作業時間が登録されていない')) { const c = btnByText('キャンセル').pop(); c && click(c); await sleep(900); continue; }
+      await waitSpinner();
+      if (!btnByText('保存して閉じる', document, false).length) return 'ok';
+    }
+    await cleanup(); return 'fail';
+  }
+
+  let _curDay = 0;
+  async function doKousu(day, d, cfg, log) {
+    _curDay = day;
+    const { all, midday, postwork } = splitSocials(d);
+    const middayMin = midday.reduce((s, x) => s + durMin(x), 0);
+    if (hasRealKousu(findRow(day))) {
+      if (!postwork.length) { log('  工数は入力済み（保持）'); if (midday.length) log('    ⚠ 業務中の社内業務は手動で調整してください'); return 'ok'; }
+      log('  工数は入力済み → 業務後の社内業務のみ追記');
+      await openSummary(day);
+      for (const s of postwork) await setRange(s.job, s.start, s.end, log);
+      const r1 = await saveSummary(log); if (r1 === 'ok') log('  工数 保存'); return r1;
+    }
+    await openSummary(day);
+    const key = await ensureJob(cfg, log);
+    const cells = () => $$('.task__extended__item-list__item.task-hierarchy .container', jobRow(key));
+    const n = cells().length;
+    for (let i = 0; i < n; i++) {
+      click(cells()[i]); await sleep(1200);
+      if (!$$('[class*="ExtendedItemHierarchyDialog"]').some(vis)) continue;
+      const k = hierTitle().replace(/選択$/, '');
+      const code = (cfg.favorites || {})[k];
+      if (code) { try { await pickFavorite(k, code, log); } catch (e) { log(`    ${k} ERR ${e.message}`); const c = $$('[class*="ExtendedItemHierarchyDialog"] button').filter(vis).find(b => txt(b) === 'キャンセル'); c && click(c); await sleep(600); } }
+      else { const c = $$('[class*="ExtendedItemHierarchyDialog"] button').filter(vis).find(b => txt(b) === 'キャンセル'); c && click(c); await sleep(600); }
+    }
+    const sels = $$('select', jobRow(key));
+    const pk = cfg.picklists || {};
+    ['知識', '技能'].forEach((k, i) => { if (pk[k] && sels[i]) { selectValue(sels[i], pk[k]); log(`    ${k}=${pk[k]}`); } });
+    let kousu = computeWork(d.start, d.end);
+    if (middayMin) { kousu = fmt(Math.max(0, toMin(kousu) - middayMin)); log(`    客先工数から業務中の社内業務${middayMin}分を差引`); }
+    const cb = jobRow(key).querySelector('[class*="Combobox__Input"]');
+    setValue(cb, kousu); commit(cb); await sleep(700);
+    log(`    工数実績=${kousu}（反映=${cb.value}）`);
+    for (const s of all) await setRange(s.job, s.start, s.end, log);
+    const r2 = await saveSummary(log); if (r2 === 'ok') log('  工数 保存'); return r2;
+  }
+
+  // 勤務表を再読込（ヘッダの更新ボタン。無ければ月セレクトを再選択）
+  async function refreshGrid() {
+    const th = $$('thead th')[0];
+    const btn = th && th.querySelector('button,[role="button"],svg,img');
+    if (btn) click(btn.closest('button') || btn);
+    else { const sel = $$('select').find(x => [...x.options].some(o => /年.*月/.test(o.text))); if (sel) selectValue(sel, sel.value); }
+    await sleep(1500); await waitSpinner(); await sleep(1000);
+  }
+
+  // 工数入力。申請直後は勤務パターンの反映待ちで弾かれることがあるため、再読込して最大3回やり直す
+  async function doKousuRetry(day, d, cfg, log) {
+    for (let i = 0; i < 3; i++) {
+      const r = await doKousu(day, d, cfg, log);
+      if (r === 'ok') return;
+      if (r !== 'pattern') throw new Error('工数を保存できませんでした（TeamSpiritで確認してください）');
+      log(`  → ${5 * (i + 1)}秒待って勤務表を再読込し、工数入力をやり直します（${i + 1}/3）`);
+      await sleep(5000 * (i + 1)); await refreshGrid();
+    }
+    throw new Error('勤務パターンが反映されず工数を保存できませんでした（申請状況を確認してください）');
+  }
+
+  async function doRowFields(day, cfg, log) {
+    const row = findRow(day);
+    const gi = row.querySelector(`${BASE}__text input`);
+    const dd = row.querySelector(`${BASE}__dropdown [class*="DropdownButton__Button"]`);
+    const curG = gi ? gi.value : '', curB = dd ? txt(dd) : '';
+    if (curG && curB) { log(`  勤務場所/業務内容は入力済み（保持: ${curB}）`); return; }
+    if (!curG && cfg.gyomuNaiyo && gi) { setValue(gi, cfg.gyomuNaiyo); commit(gi); }
+    if (!curB && cfg.kinmuBasho && dd) { click(dd); await sleep(900); await chooseOption(cfg.kinmuBasho); }
+    const sb = row.querySelector(`${BASE}__button button`); sb && click(sb);
+    await sleep(2500); await waitSpinner();
+    log(`  勤務場所=${cfg.kinmuBasho} / 業務内容 / 行保存`);
+  }
+
+  async function processDays(days, cfg, log) {
+    await cleanup();
+    const res = [];
+    for (const d of days) {
+      const day = +d.date.slice(8, 10);
+      log(`== ${d.date} ==`);
+      if (!findRow(day)) { log('  行が見つかりません（表示中の月を確認）'); res.push(false); continue; }
+      let ok = true;
+      const step = async (name, fn) => { try { await fn(); } catch (e) { ok = false; log(`  ${name}ERR ${e.message}`); await cleanup(); } };
+      if (cfg.dailyRequest !== false) await step('申請', () => doRequest(day, log));
+      await step('出退勤', () => doAttendance(day, d, log));
+      await step('工数', () => doKousuRetry(day, d, cfg, log));
+      await step('行入力', () => doRowFields(day, cfg, log));
+      res.push(ok);
+    }
+    log(`完了: ${res.filter(Boolean).length}/${res.length} 日 成功`);
+    return res;
+  }
+
+  // 入力済みの日から設定を取得
+  async function fetchSettings(log) {
+    await cleanup();
+    for (const r of $$(ROW)) {
+      if (!hasRealKousu(r)) continue;
+      const day = +txt(r.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-date em'));
+      await openSummary(day);
+      const w = jobRows().find(j => $$('.task__extended__item-list__item.task-hierarchy .container', j).some(c => /\d{6}/.test(txt(c))));
+      if (!w) { await cleanup(); continue; }
+      const codes = $$('.task__extended__item-list__item.task-hierarchy .container', w).map(c => (txt(c).match(/(\d{6})/) || [])[1] || '');
+      const job = (txt(w).match(/\d{6,}_\S+/) || [''])[0];
+      const sels = $$('select', w).map(s => s.value);
+      const g = (findRow(day).querySelector(`${BASE}__text input`) || {}).value || '';
+      const b = txt(findRow(day).querySelector(`${BASE}__dropdown [class*="DropdownButton__Button"]`));
+      await cleanup();
+      const fav = {}; FAV_KEYS.forEach((k, i) => { if (codes[i]) fav[k] = codes[i]; });
+      log(`取得: ${job} / ${codes.filter(Boolean).join(',')} / ${b} / ${g}`);
+      return { jobMatch: job, favorites: fav, picklists: { 知識: sels[0] || '', 技能: sels[1] || '' }, kinmuBasho: b, gyomuNaiyo: g };
+    }
+    return null;
+  }
+
+  // ---------- 入力パネル ----------
+  const scale = Math.max(1, window.innerWidth / (screen.width || window.innerWidth));
+  const root = document.createElement('div');
+  root.id = 'tsm-root';
+  root.innerHTML = `
+<style>
+#tsm-root{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.35);font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:${16 * scale}px;color:#1f2328}
+#tsm-root *{box-sizing:border-box;font-size:inherit}
+#tsm-p{position:absolute;left:0;right:0;bottom:0;max-height:92%;overflow:auto;background:#fff;border-radius:1em 1em 0 0;padding:1em;-webkit-overflow-scrolling:touch}
+#tsm-p h3{margin:.2em 0 .6em;font-size:1.15em}
+#tsm-p h4{margin:1em 0 .4em;font-size:1em;color:#57606a}
+#tsm-p .r{display:flex;gap:.5em;align-items:center;margin:.35em 0;flex-wrap:wrap}
+#tsm-p input,#tsm-p select{border:1px solid #d0d7de;border-radius:.4em;padding:.45em .5em;background:#fff;color:#1f2328}
+#tsm-p button{border:0;border-radius:.5em;padding:.6em 1em;background:#0b66c3;color:#fff}
+#tsm-p button.s{background:#eef1f4;color:#1f2328;border:1px solid #d0d7de}
+#tsm-p .w{width:4.6em;text-align:center}#tsm-p .d{width:3.2em;text-align:center}
+#tsm-log:empty{display:none}#tsm-log{background:#0d1117;color:#c9d1d9;font-family:ui-monospace,monospace;font-size:.75em!important;white-space:pre-wrap;border-radius:.5em;padding:.6em;max-height:16em;overflow:auto;margin-top:.6em}
+#tsm-p .hint{font-size:.8em;color:#57606a}
+#tsm-p .tabs button{flex:1}
+</style>
+<div id="tsm-p">
+  <div class="r" style="justify-content:space-between"><h3>TS自動入力 <span class="hint">v${VERSION}</span></h3><button class="s" id="tsm-x">閉じる</button></div>
+  <div class="r tabs"><button id="tsm-t1">入力</button><button class="s" id="tsm-t2">設定</button></div>
+  <div id="tsm-log"></div>
+  <div id="tsm-v1">
+    <div class="hint" id="tsm-mon"></div>
+    <h4>出勤・退勤（客先の時刻。みなし5分はTeamSpiritが自動付与）</h4>
+    <div id="tsm-days"></div>
+    <div class="r"><button class="s" id="tsm-add">＋日を追加</button></div>
+    <h4>社内業務（任意）</h4>
+    <div id="tsm-sh"></div>
+    <div class="r"><button class="s" id="tsm-addsh">＋社内業務</button></div>
+    <div class="r" style="margin-top:.8em"><button id="tsm-go" style="flex:1">入力開始</button></div>
+  </div>
+  <div id="tsm-v2" style="display:none">
+    <div class="r"><button class="s" id="tsm-fetch" style="flex:1">TeamSpiritの入力済みの日から取得</button></div>
+    <div class="hint">コードはTeamSpiritの「お気に入り」に登録済みのものを使います。</div>
+    <h4>主ジョブ</h4><div class="r"><input id="c-job" style="flex:1" placeholder="例: 12345678_受注伝票"></div>
+    <div id="c-fav"></div>
+    <div class="r">知識<select id="c-k"></select>技能<select id="c-g"></select></div>
+    <h4>勤務場所</h4><div class="r"><select id="c-b" style="flex:1"></select></div>
+    <h4>業務内容</h4><div class="r"><input id="c-n" style="flex:1"></div>
+    <div class="r"><label><input type="checkbox" id="c-req"> 勤務時間変更申請も行う</label></div>
+    <div class="r"><button id="tsm-save" style="flex:1">設定を保存</button></div>
+  </div>
+</div>`;
+  document.body.appendChild(root);
+  const q = s => root.querySelector(s);
+  const logEl = q('#tsm-log');
+  const LOG_KEY = 'tsm.lastlog';
+  const log = m => {
+    logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; console.log('[TSM] ' + m);
+    try { localStorage.setItem(LOG_KEY, logEl.textContent.slice(-8000)); } catch (e) {}
+  };
+  const opts = (arr, v) => arr.map(o => `<option${o === v ? ' selected' : ''}>${o}</option>`).join('');
+
+  function tab(n) { q('#tsm-v1').style.display = n === 1 ? '' : 'none'; q('#tsm-v2').style.display = n === 2 ? '' : 'none'; q('#tsm-t1').className = n === 1 ? '' : 's'; q('#tsm-t2').className = n === 2 ? '' : 's'; }
+  q('#tsm-t1').onclick = () => tab(1); q('#tsm-t2').onclick = () => { fillCfg(loadCfg()); tab(2); };
+  // 入力欄タップ時にiPhoneが画面を拡大しないよう、パネル表示中は現在の倍率で固定する
+  let vpMeta = null, vpOrig = null;
+  function lockZoom(on) {
+    try {
+      if (on) {
+        vpMeta = document.querySelector('meta[name="viewport"]');
+        vpOrig = vpMeta ? vpMeta.getAttribute('content') : null;
+        if (!vpMeta) { vpMeta = document.createElement('meta'); vpMeta.name = 'viewport'; document.head.appendChild(vpMeta); }
+        const W = document.documentElement.clientWidth, sc = (screen.width || W) / W;
+        vpMeta.setAttribute('content', `width=${W}, initial-scale=${sc}, maximum-scale=${sc}, user-scalable=no`);
+      } else if (vpMeta) {
+        if (vpOrig === null) vpMeta.remove(); else vpMeta.setAttribute('content', vpOrig);
+      }
+    } catch (e) {}
+  }
+  const updMonth = () => { q('#tsm-mon').textContent = '対象月: ' + (shownMonthLabel() || '(勤務表の月を表示してください)') + '（勤務表で表示中の月）'; };
+  const showPanel = () => { root.style.display = ''; updMonth(); lockZoom(true); };
+  const hidePanel = () => { root.style.display = 'none'; lockZoom(false); };
+  q('#tsm-x').onclick = hidePanel;
+  window.__TSM_SHOW = showPanel;
+
+  function addDay(day = '', s = '', e = '') {
+    const r = document.createElement('div'); r.className = 'r';
+    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日" value="${day}">日 <input class="w s1" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" inputmode="numeric" placeholder="退勤" value="${e}"><button class="s">×</button>`;
+    r.querySelector('button').onclick = () => r.remove();
+    $$('.s1,.e1', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
+    q('#tsm-days').appendChild(r);
+  }
+  function addSh() {
+    const r = document.createElement('div'); r.className = 'r';
+    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日">日 <select>${SHANAI_JOBS.map(j => `<option value="${j.match}">${j.label}</option>`).join('')}</select><input class="w" inputmode="numeric" placeholder="開始">〜<input class="w" inputmode="numeric" placeholder="終了"><button class="s">×</button>`;
+    r.querySelector('button').onclick = () => r.remove();
+    $$('input.w', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
+    q('#tsm-sh').appendChild(r);
+  }
+  q('#tsm-add').onclick = () => addDay();
+  q('#tsm-addsh').onclick = addSh;
+
+  function fillCfg(c) {
+    q('#c-job').value = c.jobMatch || '';
+    q('#c-fav').innerHTML = FAV_KEYS.map(k => `<div class="r"><span style="width:9em">${k}</span><input data-k="${k}" class="w" style="width:6em" inputmode="numeric" value="${(c.favorites || {})[k] || ''}" placeholder="6桁"></div>`).join('');
+    const lv = ['', 'S', 'A', 'B', 'C', 'D', 'Z'];
+    q('#c-k').innerHTML = opts(lv, c.picklists.知識); q('#c-g').innerHTML = opts(lv, c.picklists.技能);
+    q('#c-b').innerHTML = opts([''].concat(KINMU), c.kinmuBasho);
+    q('#c-n').value = c.gyomuNaiyo || '';
+    q('#c-req').checked = c.dailyRequest !== false;
+  }
+  function readCfg() {
+    const fav = {}; $$('[data-k]', root).forEach(i => { if (i.value.trim()) fav[i.dataset.k] = i.value.trim(); });
+    return { jobMatch: q('#c-job').value.trim(), favorites: fav, picklists: { 知識: q('#c-k').value, 技能: q('#c-g').value }, kinmuBasho: q('#c-b').value, gyomuNaiyo: q('#c-n').value.trim(), dailyRequest: q('#c-req').checked };
+  }
+  q('#tsm-save').onclick = () => {
+    const c = readCfg(); const miss = [];
+    if (!c.jobMatch) miss.push('主ジョブ'); FAV_KEYS.forEach(k => { if (!c.favorites[k]) miss.push(k); });
+    if (!c.picklists.知識) miss.push('知識'); if (!c.picklists.技能) miss.push('技能');
+    if (!c.kinmuBasho) miss.push('勤務場所'); if (!c.gyomuNaiyo) miss.push('業務内容');
+    if (miss.length) { alert('未入力: ' + miss.join('、')); return; }
+    saveCfg(c); alert('保存しました'); tab(1);
+  };
+  q('#tsm-fetch').onclick = async () => {
+    q('#tsm-fetch').disabled = true; root.style.display = 'none';
+    try { const r = await fetchSettings(log); if (r) { fillCfg(Object.assign(readCfg(), r)); alert('取得しました。確認して「設定を保存」を押してください'); } else alert('工数入力済みの日が見つかりません'); }
+    catch (e) { alert('取得失敗: ' + e.message); }
+    root.style.display = ''; q('#tsm-fetch').disabled = false;
+  };
+
+  q('#tsm-go').onclick = async () => {
+    const cfg = loadCfg();
+    if (!cfg.jobMatch || !cfg.kinmuBasho) { alert('先に「設定」を保存してください'); tab(2); fillCfg(cfg); return; }
+    const ym = shownMonth();
+    if (!ym) { alert('勤務表の月が読み取れません'); return; }
+    const days = $$('.r', q('#tsm-days')).map(r => { const i = $$('input', r); return { date: `${ym}-${String(+i[0].value).padStart(2, '0')}`, start: normTime(i[1].value), end: normTime(i[2].value), shanai: [] }; })
+      .filter(d => +d.date.slice(8) >= 1 && toMin(d.start) != null && toMin(d.end) != null);
+    if (!days.length) { alert('有効な行がありません'); return; }
+    for (const r of $$('.r', q('#tsm-sh'))) {
+      const i = $$('input', r); const dn = +i[0].value; const d = days.find(x => +x.date.slice(8) === dn);
+      if (!dn) continue; if (!d) { alert(dn + '日の出退勤がありません'); return; }
+      d.shanai.push({ job: r.querySelector('select').value, start: normTime(i[1].value), end: normTime(i[2].value) });
+    }
+    updMonth();
+    if (!confirm(`${shownMonthLabel() || ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。よろしいですか？`)) return;
+    q('#tsm-go').disabled = true; logEl.textContent = '';
+    root.style.display = 'none'; // 操作中は勤務表を表示
+    try { await processDays(days, cfg, log); } catch (e) { log('ERROR ' + e.message); }
+    root.style.display = ''; q('#tsm-go').disabled = false; updMonth(); q('#tsm-p').scrollTop = 0;
+  };
+
+  updMonth(); lockZoom(true);
+  addDay();
+  try { const last = localStorage.getItem(LOG_KEY); if (last) logEl.textContent = '（前回のログ）\n' + last; } catch (e) {}
+  if (!loadCfg().jobMatch) { tab(2); fillCfg(loadCfg()); }
+  window.TSM = { processDays, fetchSettings, loadCfg, saveCfg, findRow, VERSION };
+})();
