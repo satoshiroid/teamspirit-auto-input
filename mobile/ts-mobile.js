@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.4';
+  const VERSION = '0.1.5';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -183,17 +183,23 @@
     const row = findRow(day);
     const st = txt(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
     const en = txt(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-end-time'));
-    if (/\d{1,2}:\d{2}/.test(st) && /\d{1,2}:\d{2}/.test(en)) { log(`  出退勤は入力済み（保持: ${st}-${en}）`); return; }
-    await waitSpinner();
-    click(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time button') || row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
-    const dlg = await waitFor(() => modal('勤務時間入力'), 8000);
-    if (!dlg) throw new Error('勤務時間入力が開きません');
-    await sleep(500);
+    const had = /\d{1,2}:\d{2}/.test(st) && /\d{1,2}:\d{2}/.test(en);
     const { postwork } = splitSocials(d);
     const start = normTime(d.start);
     const clientEnd = normTime(d.end);
     // 退勤は客先終了（業務後の社内業務があればその終了）。みなし5分はTeamSpiritが自動で付ける。
     const out = postwork.length ? normTime(postwork[postwork.length - 1].end) : clientEnd;
+    if (had) {
+      // 同じ値（退勤はみなし5分込みの表示も同じ扱い）なら保存し直さない
+      if (!postwork.length && toMin(st) === toMin(start) && [0, 5].includes(toMin(en) - toMin(out))) { log(`  出退勤は同じ値で入力済み（${st}-${en}）`); return; }
+      log(`  出退勤を上書きします（${st}-${en} → ${start}-${out}）`);
+      d._attChanged = true;
+    }
+    await waitSpinner();
+    click(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time button') || row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
+    const dlg = await waitFor(() => modal('勤務時間入力'), 8000);
+    if (!dlg) throw new Error('勤務時間入力が開きません');
+    await sleep(500);
     let t = $$('input.commons-fields-att-time-field', dlg);
     setValue(t[0], start); commit(t[0]); await sleep(400);
     t = $$('input.commons-fields-att-time-field', dlg);
@@ -211,6 +217,15 @@
     if (!el) return false;
     const m = /(\d{1,3}):(\d{2})/.exec(txt(el));
     return !m || (+m[1]) * 60 + (+m[2]) > 5;
+  }
+  // 工数の合計が、勤務表の出退勤から計算した時間と違うか
+  function kousuMismatch(row) {
+    const get = sel => txt(row.querySelector(sel));
+    const st = get('.timesheet-pc-main-content-timesheet-daily-row__col-start-time');
+    const en = get('.timesheet-pc-main-content-timesheet-daily-row__col-end-time');
+    const total = toMin(get('[data-testid="timesheet-pc__daily-summary-button__task-time"]'));
+    const work = toMin(computeWork(st, en));
+    return total != null && work != null && total !== work;
   }
   const jobRows = () => $$('[class*="TaskRowWrapper"]').filter(vis);
   const jobRow = key => jobRows().find(w => txt(w).includes(key));
@@ -297,6 +312,20 @@
     _curDay = day;
     const { all, midday, postwork } = splitSocials(d);
     const middayMin = midday.reduce((s, x) => s + durMin(x), 0);
+    if (hasRealKousu(findRow(day)) && (d._attChanged || kousuMismatch(findRow(day)))) {
+      log('  工数が出退勤と合わないため、主ジョブの時間を更新します');
+      await openSummary(day);
+      const row = jobRow(cfg.jobMatch);
+      const cb = row && row.querySelector('[class*="Combobox__Input"]');
+      if (!cb) { await cleanup(); throw new Error('主ジョブの工数欄が見つかりません。TeamSpiritで工数を直してください'); }
+      let v = computeWork(d.start, d.end);
+      if (middayMin) v = fmt(Math.max(0, toMin(v) - middayMin));
+      const before = cb.value;
+      setValue(cb, v); commit(cb); await sleep(700);
+      log(`    主ジョブの工数 ${before || '(空)'} → ${cb.value}`);
+      for (const s of all) await setRange(s.job, s.start, s.end, log);
+      const r0 = await saveSummary(log); if (r0 === 'ok') log('  工数 保存'); return r0;
+    }
     if (hasRealKousu(findRow(day))) {
       if (!postwork.length) { log('  工数は入力済み（保持）'); if (midday.length) log('    ⚠ 業務中の社内業務は手動で調整してください'); return 'ok'; }
       log('  工数は入力済み → 業務後の社内業務のみ追記');
@@ -576,7 +605,7 @@
       d.shanai.push({ job: r.querySelector('select').value, start: normTime(i[1].value), end: normTime(i[2].value) });
     }
     updMonth();
-    if (!confirm(`${shownMonthLabel() || ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。よろしいですか？`)) return;
+    if (!confirm(`${shownMonthLabel() || ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。\n入力済みの出退勤は上書きします。よろしいですか？`)) return;
     q('#tsm-go').disabled = true; logEl.textContent = '';
     root.style.display = 'none'; // 操作中は勤務表を表示し、上部に進行状況バー
     progress.stop = false; hud.style.display = '';
