@@ -8,7 +8,7 @@
   'use strict';
   if (window.__TSM_LOADED) { window.__TSM_SHOW && window.__TSM_SHOW(); return; }
   window.__TSM_LOADED = true;
-  const VERSION = '0.1.2';
+  const VERSION = '0.1.3';
 
   // ---------- 汎用 ----------
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -357,15 +357,20 @@
     log(`  勤務場所=${cfg.kinmuBasho} / 業務内容 / 行保存`);
   }
 
+  // 進捗表示フック（パネル側で差し替え）。stop が true になったら次の日の前で止める
+  const progress = { day: () => {}, step: () => {}, stop: false };
   async function processDays(days, cfg, log) {
     await cleanup();
     const res = [];
-    for (const d of days) {
+    for (let di = 0; di < days.length; di++) {
+      const d = days[di];
+      if (progress.stop) { log('停止しました（残りは未処理）'); break; }
       const day = +d.date.slice(8, 10);
+      progress.day(day, di + 1, days.length);
       log(`== ${d.date} ==`);
       if (!findRow(day)) { log('  行が見つかりません（表示中の月を確認）'); res.push(false); continue; }
       let ok = true;
-      const step = async (name, fn) => { try { await fn(); } catch (e) { ok = false; log(`  ${name}ERR ${e.message}`); await cleanup(); } };
+      const step = async (name, fn) => { progress.step(name, 'run'); try { await fn(); progress.step(name, 'done'); } catch (e) { ok = false; progress.step(name, 'err'); log(`  ${name}ERR ${e.message}`); await cleanup(); } };
       if (cfg.dailyRequest !== false) await step('申請', () => doRequest(day, log));
       await step('出退勤', () => doAttendance(day, d, log));
       await step('工数', () => doKousuRetry(day, d, cfg, log));
@@ -446,10 +451,40 @@
 </div>`;
   document.body.appendChild(root);
   const q = s => root.querySelector(s);
+  // 実行中の進行状況バー（画面上部の小さなバー。勤務表の動きを隠さない）
+  const hud = document.createElement('div');
+  hud.id = 'tsm-hud';
+  hud.style.cssText = `position:fixed;left:${8 * scale}px;right:${8 * scale}px;top:${8 * scale}px;z-index:2147483647;display:none;` +
+    `background:rgba(13,17,23,.92);color:#fff;border-radius:${12 * scale}px;padding:${10 * scale}px ${12 * scale}px;` +
+    `font:${15 * scale}px -apple-system,"Hiragino Sans",sans-serif;box-shadow:0 ${4 * scale}px ${16 * scale}px rgba(0,0,0,.35)`;
+  hud.innerHTML = `<div style="display:flex;align-items:center;gap:.6em"><b id="tsm-h-t" style="flex:1">入力中</b>` +
+    `<button id="tsm-h-stop" style="font:inherit;border:0;border-radius:.4em;padding:.25em .8em;background:#d1242f;color:#fff">停止</button></div>` +
+    `<div id="tsm-h-steps" style="display:flex;gap:.35em;margin:.45em 0 .35em"></div>` +
+    `<div style="height:.3em;background:#30363d;border-radius:.2em;overflow:hidden"><div id="tsm-h-bar" style="height:100%;width:0;background:#2f81f7;transition:width .3s"></div></div>` +
+    `<div id="tsm-h-msg" style="margin-top:.35em;font-size:.85em;color:#c9d1d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>`;
+  document.body.appendChild(hud);
+  const STEPS = ['申請', '出退勤', '工数', '行入力'];
+  const STEP_LABEL = { 申請: '申請', 出退勤: '出退勤', 工数: '工数', 行入力: '勤務場所' };
+  let stepState = {}, hudDays = [1, 1];
+  function drawSteps() {
+    hud.querySelector('#tsm-h-steps').innerHTML = STEPS.map(k => {
+      const st = stepState[k] || '';
+      const bg = st === 'run' ? '#2f81f7' : st === 'done' ? '#238636' : st === 'err' ? '#d1242f' : '#30363d';
+      const mark = st === 'done' ? '✓ ' : st === 'err' ? '× ' : st === 'run' ? '▶ ' : '';
+      return `<span style="flex:1;text-align:center;background:${bg};border-radius:.4em;padding:.2em 0;font-size:.85em">${mark}${STEP_LABEL[k]}</span>`;
+    }).join('');
+    const done = STEPS.filter(k => stepState[k] === 'done' || stepState[k] === 'err').length;
+    const pct = ((hudDays[0] - 1) + done / STEPS.length) / hudDays[1] * 100;
+    hud.querySelector('#tsm-h-bar').style.width = pct + '%';
+  }
+  progress.day = (day, i, n) => { stepState = {}; hudDays = [i, n]; hud.querySelector('#tsm-h-t').textContent = `${day}日を入力中（${i}/${n}日）`; drawSteps(); };
+  progress.step = (name, st) => { stepState[name] = st; drawSteps(); };
+  hud.querySelector('#tsm-h-stop').onclick = () => { progress.stop = true; hud.querySelector('#tsm-h-t').textContent = '停止します（この日の処理が終わり次第）'; };
   const logEl = q('#tsm-log');
   const LOG_KEY = 'tsm.lastlog';
   const log = m => {
     logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; console.log('[TSM] ' + m);
+    const hm = hud.querySelector('#tsm-h-msg'); if (hm) hm.textContent = m.trim();
     try { localStorage.setItem(LOG_KEY, logEl.textContent.slice(-8000)); } catch (e) {}
   };
   const opts = (arr, v) => arr.map(o => `<option${o === v ? ' selected' : ''}>${o}</option>`).join('');
@@ -538,8 +573,10 @@
     updMonth();
     if (!confirm(`${shownMonthLabel() || ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。よろしいですか？`)) return;
     q('#tsm-go').disabled = true; logEl.textContent = '';
-    root.style.display = 'none'; // 操作中は勤務表を表示
+    root.style.display = 'none'; // 操作中は勤務表を表示し、上部に進行状況バー
+    progress.stop = false; hud.style.display = '';
     try { await processDays(days, cfg, log); } catch (e) { log('ERROR ' + e.message); }
+    hud.style.display = 'none';
     root.style.display = ''; q('#tsm-go').disabled = false; updMonth(); q('#tsm-p').scrollTop = 0;
   };
 
