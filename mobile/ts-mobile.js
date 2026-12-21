@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.6';
+  const VERSION = '0.1.7';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -469,6 +469,178 @@
     log('  交通費不支給 ✓（数量1）');
   }
 
+  // ---------- 写真から読み取り（OCR。端末内で処理。PC版 ocr-node.js と同じ抽出ロジック） ----------
+  const TIME_RE = /([0-2]?\d)[:：.](\d{2})/g;
+  const WEEKDAY_DAY_RE = /([0-3]?\d)\s*[（(]?\s*[月火水木金土日]/;
+
+  function ocrNorm(h, m) { return String(+h).padStart(2, '0') + ':' + m; }
+
+  function detectDay(txt) {
+    const wd = txt.match(WEEKDAY_DAY_RE);
+    if (wd) { const d = +wd[1]; if (d >= 1 && d <= 31) return d; }
+    const cleaned = txt.replace(/([0-2]?\d)[:：.](\d{2})/g, ' ');
+    const m = cleaned.match(/(?<!\d)([0-3]?\d)(?!\d)/);
+    if (m) { const d = +m[1]; if (d >= 1 && d <= 31) return d; }
+    return null;
+  }
+
+  function timesIn(txt) {
+    const out = []; let m; TIME_RE.lastIndex = 0;
+    while ((m = TIME_RE.exec(txt))) out.push(ocrNorm(m[1], m[2]));
+    return out;
+  }
+
+  // 実労働時間の表記（例: 9h 57m）。行の最初の一致 = 実労働時間列。
+  const DUR_RE = /(\d{1,2})h\s*(\d{2})m/;
+  function toMinN(t) { const m = /^(\d{1,2}):(\d{2})$/.exec(t); return m ? (+m[1]) * 60 + (+m[2]) : null; }
+  function fmtMin(min) { min = ((min % 1440) + 1440) % 1440; return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0'); }
+  // 実労働 = (退勤-出勤) - 休憩枠(12:00-13:00)との重なり
+  function workOf(s, e, bs = 720, be = 780) { return (e - s) - Math.max(0, Math.min(e, be) - Math.max(s, bs)); }
+  const ocrMedian = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
+
+  // words: [{x,y,text}] -> [{day,start,end}]
+  function extract(words) {
+    const items = words.filter(w => w.text && w.text.trim()).map(w => ({ x: w.x, y: w.y, text: w.text.trim() }));
+    items.sort((a, b) => a.y - b.y || a.x - b.x);
+    const rows = []; let cur = []; let lastY = null; const tol = 14;
+    for (const it of items) {
+      if (lastY === null || Math.abs(it.y - lastY) <= tol) cur.push(it);
+      else { rows.push(cur); cur = [it]; }
+      lastY = it.y;
+    }
+    if (cur.length) rows.push(cur);
+
+    const data = [];
+    const partials = []; // 時刻が1つしか読めなかった行（出勤列の文字化け等）
+    const startXs = [], endXs = [];
+    for (const row of rows) {
+      row.sort((a, b) => a.x - b.x);
+      const txt = row.map(i => i.text).join(' ');
+      // 時刻をx座標付きで収集（どの列の時刻かの判定に使う）
+      const tws = [];
+      for (const it of row) { let m; TIME_RE.lastIndex = 0; while ((m = TIME_RE.exec(it.text))) tws.push({ t: ocrNorm(m[1], m[2]), x: it.x }); }
+      const y = row.reduce((s, i) => s + i.y, 0) / row.length;
+      if (tws.length >= 2) {
+        data.push({ y, ocrDay: detectDay(txt), start: tws[0].t, end: tws[1].t });
+        startXs.push(tws[0].x); endXs.push(tws[1].x);
+      } else if (tws.length === 1) {
+        const dm = txt.match(DUR_RE);
+        if (dm) partials.push({ y, ocrDay: detectDay(txt), time: tws[0].t, x: tws[0].x, dur: (+dm[1]) * 60 + (+dm[2]) });
+      }
+    }
+    // 片方の時刻が文字化けした行を「読めた時刻 ± 実労働時間(＋休憩)」で復元する。
+    // 読めた時刻が出勤か退勤かは正常行の列位置(x)で判定（正常行が無ければ退勤とみなす）。
+    // 復元値は workOf での検算に一致した場合のみ採用（誤読の混入を防ぐ）。
+    const sx = ocrMedian(startXs), ex = ocrMedian(endXs);
+    for (const p of partials) {
+      if (!p.dur || p.dur <= 0) continue;
+      const t = toMinN(p.time);
+      if (t == null) continue;
+      const isEnd = (sx == null || ex == null) ? true : Math.abs(p.x - ex) <= Math.abs(p.x - sx);
+      let start = null, end = null;
+      if (isEnd) {
+        for (const cand of [t - p.dur, t - p.dur - 60]) {
+          if (cand >= 0 && workOf(cand, t) === p.dur) { start = fmtMin(cand); end = p.time; break; }
+        }
+      } else {
+        for (const cand of [t + p.dur, t + p.dur + 60]) {
+          if (cand < 1440 && workOf(t, cand) === p.dur) { start = p.time; end = fmtMin(cand); break; }
+        }
+      }
+      if (start && end) data.push({ y: p.y, ocrDay: p.ocrDay, start, end });
+    }
+    if (!data.length) return [];
+    data.sort((a, b) => a.y - b.y);
+    const ys = data.map(d => d.y);
+    const diffs = [];
+    for (let i = 1; i < ys.length; i++) { const d = ys[i] - ys[i - 1]; if (d > 5) diffs.push(d); }
+    diffs.sort((a, b) => a - b);
+    const rowH = diffs.length ? diffs[0] : 1;
+    const anchor = data.find(d => d.ocrDay && d.ocrDay >= 1 && d.ocrDay <= 9) || data[0];
+    const aDay = anchor.ocrDay || 1, aY = anchor.y;
+    const out = []; const seen = new Set();
+    for (const d of data) {
+      let day = aDay + Math.round((d.y - aY) / rowH);
+      if (day < 1 || day > 31) day = d.ocrDay || day;
+      if (seen.has(day) || day < 1 || day > 31) continue;
+      seen.add(day); out.push({ day, start: d.start, end: d.end });
+    }
+    return out;
+  }
+
+  function collectWords(data) {
+    if (data && data.words && data.words.length) return data.words;
+    const ws = [];
+    (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => (l.words || []).forEach(w => ws.push(w)))));
+    return ws;
+  }
+
+  let tessLoading = null;
+  function loadTesseract() {
+    if (window.Tesseract) return Promise.resolve();
+    if (!tessLoading) tessLoading = new Promise((res, rej) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      sc.onload = res; sc.onerror = () => { tessLoading = null; rej(new Error('OCRの読み込みに失敗（通信を確認）')); };
+      document.head.appendChild(sc);
+    });
+    return tessLoading;
+  }
+  // 大きな写真は縮小・グレー化してから読む（iPhoneのメモリ対策）
+  async function prepImage(file) {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    const g = c.getContext('2d'); g.filter = 'grayscale(1) contrast(1.3)'; g.drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  }
+  async function ocrFile(file, onProgress) {
+    await loadTesseract();
+    const worker = await window.Tesseract.createWorker(['jpn', 'eng'], 1, { logger: m => m && m.status && onProgress(`${m.status} ${Math.round((m.progress || 0) * 100)}%`) });
+    try {
+      const { data } = await worker.recognize(await prepImage(file), {}, { blocks: true });
+      const raw = collectWords(data);
+      return extract(raw.map(w => ({ x: (w.bbox.x0 + w.bbox.x1) / 2, y: (w.bbox.y0 + w.bbox.y1) / 2, text: w.text })));
+    } finally { await worker.terminate(); }
+  }
+
+  // ---------- 月末：まとめて日次申請（1日ずつ） ----------
+  const cellTime = (row, c) => txt(row.querySelector(`.timesheet-pc-main-content-timesheet-daily-row__col-${c}-time`));
+  function submitTargets() {
+    const ym = shownMonth(), now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const ok = [], warn = [];
+    for (const r of $$(ROW)) {
+      const day = +txt(r.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-date em'));
+      if (!day || isSubmitted(r)) continue;
+      if (!/\d:\d\d/.test(cellTime(r, 'start')) || !/\d:\d\d/.test(cellTime(r, 'end'))) continue;
+      if (ym === todayKey && day > now.getDate()) continue;
+      if (!hasRealKousu(r) || kousuMismatch(r)) warn.push(day); else ok.push(day);
+    }
+    return { ok, warn };
+  }
+  async function submitDay(day, log) {
+    const row = findRow(day);
+    await waitSpinner();
+    click(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time button') || row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
+    const dlg = await waitFor(() => modal('勤務時間入力'), 8000);
+    if (!dlg) throw new Error('勤務時間入力が開きません');
+    await sleep(800);
+    const b = $$('button', dlg).filter(vis).find(x => txt(x) === '日次申請');
+    if (!b) { log('    画面のボタン: ' + $$('button', dlg).filter(vis).map(txt).filter(Boolean).join(' / ')); await cleanup(); throw new Error('「日次申請」ボタンが見つかりません'); }
+    click(b); await sleep(1500);
+    // コメント入力などの確認画面が出たら申請・OK
+    for (let i = 0; i < 3; i++) {
+      const c = $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(m => m !== dlg).pop();
+      const go = c && ($$('button', c).filter(vis).find(x => ['申請', 'OK', 'はい'].includes(txt(x))));
+      if (!go) break; click(go); await sleep(1500);
+    }
+    await waitSpinner(); await sleep(800);
+    if (modal('勤務時間入力')) await cleanup();
+    await sleep(800);
+    return isSubmitted(findRow(day));
+  }
+
   // 進捗表示フック（パネル側で差し替え）。stop が true になったら次の日の前で止める
   const progress = { day: () => {}, step: () => {}, stop: false };
   async function processDays(days, cfg, log) {
@@ -544,12 +716,17 @@
   <div id="tsm-v1">
     <div class="hint" id="tsm-mon"></div>
     <h4>出勤・退勤（客先の時刻。みなし5分はTeamSpiritが自動付与）</h4>
+    <div class="r"><label id="tsm-ocr" style="flex:1;text-align:center;border-radius:.5em;padding:.6em 1em;background:#eef1f4;border:1px solid #d0d7de">📷 写真・スクショから読み取り<input type="file" accept="image/*" id="tsm-ocr-f" style="display:none"></label></div>
+    <div class="hint">客先勤怠（日付・出勤・退勤の一覧）の画面を撮影するかスクショを選ぶと、未入力の日を下に並べます。読み取り結果は必ず確認してください。</div>
     <div id="tsm-days"></div>
     <div class="r"><button class="s" id="tsm-add">＋日を追加</button></div>
     <h4>社内業務（任意）</h4>
     <div id="tsm-sh"></div>
     <div class="r"><button class="s" id="tsm-addsh">＋社内業務</button></div>
     <div class="r" style="margin-top:.8em"><button id="tsm-go" style="flex:1">入力開始</button></div>
+    <h4 style="margin-top:2em">月末の処理</h4>
+    <div class="r"><button id="tsm-sub" style="flex:1;background:#1a7f37">今月分をまとめて日次申請</button></div>
+    <div class="hint">出退勤と工数が入っていて、まだ申請していない日を1日ずつ日次申請します。就業報告の申請と月次勤務確定は、この後にTeamSpiritで手動で行ってください。</div>
   </div>
   <div id="tsm-v2" style="display:none">
     <div class="r"><button class="s" id="tsm-fetch" style="flex:1">TeamSpiritの入力済みの日から取得</button></div>
@@ -644,6 +821,50 @@
     q('#tsm-sh').appendChild(r);
   }
   q('#tsm-add').onclick = () => addDay();
+  q('#tsm-ocr-f').onchange = async e => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    const lab = q('#tsm-ocr'), lab0 = lab.firstChild.textContent;
+    lab.firstChild.textContent = '読み取り中…（初回は数十秒）';
+    try {
+      const got = await ocrFile(f, m => { lab.firstChild.textContent = '読み取り中… ' + m; });
+      if (!got.length) { alert('日付と時刻を読み取れませんでした。画面全体がまっすぐ写るように撮り直してください'); return; }
+      const skip = [], use = [];
+      for (const g of got) {
+        const r = findRow(g.day);
+        if (!r) continue;
+        const same = toMin(cellTime(r, 'start')) === toMin(g.start) && [0, 5].includes(toMin(cellTime(r, 'end')) - toMin(g.end)) && hasRealKousu(r);
+        if (isSubmitted(r) || same) skip.push(g.day); else use.push(g);
+      }
+      $$('.r', q('#tsm-days')).forEach(r => { if (!$$('input', r).some(i => i.value)) r.remove(); });
+      use.forEach(g => addDay(g.day, g.start, g.end));
+      if (!$$('.r', q('#tsm-days')).length) addDay();
+      log(`読み取り: ${got.length}日分 → 入力対象 ${use.length}日（${use.map(g => g.day).join(',') || 'なし'}）` + (skip.length ? ` / 入力済み・申請済みで除外 ${skip.join(',')}` : ''));
+      alert(`${use.length}日分を読み取りました。日付と時刻を確認してから「入力開始」を押してください。`);
+    } catch (err) { alert('読み取りに失敗: ' + err.message); }
+    finally { lab.firstChild.textContent = lab0; }
+  };
+  q('#tsm-sub').onclick = async () => {
+    const { ok, warn } = submitTargets();
+    if (!ok.length) { alert('日次申請できる日がありません' + (warn.length ? `\n（工数が未入力か出退勤と合わない日: ${warn.join(',')}）` : '')); return; }
+    if (!confirm(`${shownMonthLabel()} の ${ok.join(',')}日 を日次申請します。` + (warn.length ? `\n\n工数が未入力か出退勤と合わないため除外: ${warn.join(',')}日` : '') + '\n\n申請後に直すには「申請取消」が必要です。よろしいですか？')) return;
+    q('#tsm-sub').disabled = true; logEl.textContent = '';
+    root.style.display = 'none'; hud.style.display = ''; progress.stop = false;
+    log(`TS自動入力 v${VERSION} 日次申請`);
+    let n = 0;
+    for (let i = 0; i < ok.length; i++) {
+      if (progress.stop) { log('停止しました（残りは未申請）'); break; }
+      const day = ok[i];
+      hud.querySelector('#tsm-h-t').textContent = `${day}日を日次申請中（${i + 1}/${ok.length}日）`;
+      hud.querySelector('#tsm-h-steps').innerHTML = '';
+      hud.querySelector('#tsm-h-bar').style.width = (i / ok.length * 100) + '%';
+      try { if (await submitDay(day, log)) { n++; log(`  ${day}日 申請 ✓`); } else log(`  ⚠ ${day}日 申請状態を確認できません（勤務表で確認してください）`); }
+      catch (err) { log(`  ${day}日 ERR ${err.message}`); log('中断しました'); break; }
+    }
+    log(`日次申請: ${n}/${ok.length} 日` + (warn.length ? ` / 除外 ${warn.join(',')}日` : ''));
+    if (n) log('※ 続けて就業報告タブで「集計」→「申請」、その後「月次勤務確定」を手動で行ってください');
+    hud.style.display = 'none'; root.style.display = ''; q('#tsm-sub').disabled = false; q('#tsm-p').scrollTop = 0;
+  };
   q('#tsm-addsh').onclick = addSh;
 
   function fillCfg(c) {
