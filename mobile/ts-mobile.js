@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.10';
+  const VERSION = '0.2.0';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -689,73 +689,113 @@
     return null;
   }
 
-  // ---------- 入力パネル ----------
+  // ---------- 入力パネル（iOS風） ----------
   const scale = Math.max(1, window.innerWidth / (screen.width || window.innerWidth));
   const root = document.createElement('div');
   root.id = 'tsm-root';
   root.innerHTML = `
 <style>
-#tsm-root{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.35);font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:${16 * scale}px;color:#1f2328}
-#tsm-root *{box-sizing:border-box;font-size:inherit}
-#tsm-p{position:absolute;left:0;right:0;bottom:0;max-height:92%;overflow:auto;background:#fff;border-radius:1em 1em 0 0;padding:1em;-webkit-overflow-scrolling:touch}
-#tsm-p h3{margin:.2em 0 .6em;font-size:1.15em}
-#tsm-p h4{margin:1em 0 .4em;font-size:1em;color:#57606a}
-#tsm-p .r{display:flex;gap:.5em;align-items:center;margin:.35em 0;flex-wrap:wrap}
-#tsm-p input,#tsm-p select{border:1px solid #d0d7de;border-radius:.4em;padding:.45em .5em;background:#fff;color:#1f2328}
-#tsm-p button{border:0;border-radius:.5em;padding:.6em 1em;background:#0b66c3;color:#fff}
-#tsm-p button.s{background:#eef1f4;color:#1f2328;border:1px solid #d0d7de}
-#tsm-p .w{width:4.2em;text-align:center;padding-left:.2em;padding-right:.2em}#tsm-p .d{width:2.6em;text-align:center;padding-left:.2em;padding-right:.2em}
-#tsm-log:empty{display:none}#tsm-log{background:#0d1117;color:#c9d1d9;font-family:ui-monospace,monospace;font-size:.75em!important;white-space:pre-wrap;border-radius:.5em;padding:.6em;max-height:16em;overflow:auto;margin-top:.6em}
-#tsm-p .hint{font-size:.8em;color:#57606a}
-#tsm-p .tabs button{flex:1}
+#tsm-root{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.3);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;font-size:${17 * scale}px;color:#000;-webkit-font-smoothing:antialiased;line-height:1.3}
+#tsm-root *{box-sizing:border-box;font-family:inherit;font-size:inherit;margin:0}
+#tsm-p{position:absolute;left:0;right:0;bottom:0;max-height:94%;overflow:auto;background:#f2f2f7;border-radius:.65em .65em 0 0;padding:0 1em 2em;-webkit-overflow-scrolling:touch}
+#tsm-p .grab{width:2.2em;height:.3em;border-radius:.15em;background:#c7c7cc;margin:.45em auto .2em}
+#tsm-p .nav{display:flex;align-items:center;justify-content:space-between;padding:.3em 0 .6em}
+#tsm-p .nav b{font-weight:600}
+#tsm-p .lnk{background:none;border:0;color:#007aff;padding:.3em 0}
+#tsm-p .seg{display:flex;background:#e3e3e8;border-radius:.55em;padding:.12em;margin-bottom:1em}
+#tsm-p .seg button{flex:1;border:0;background:none;border-radius:.45em;padding:.3em 0;font-size:.82em;font-weight:500;color:#000}
+#tsm-p .seg button.on{background:#fff;box-shadow:0 .1em .3em rgba(0,0,0,.15)}
+#tsm-p .hd{font-size:.76em;color:#6d6d72;text-transform:uppercase;margin:1.3em 1em .4em}
+#tsm-p .grp{background:#fff;border-radius:.6em;overflow:hidden}
+#tsm-p .row{display:flex;align-items:center;gap:.5em;min-height:2.6em;padding:0 1em;position:relative}
+#tsm-p .row+.row:before{content:"";position:absolute;top:0;left:1em;right:0;border-top:1px solid #d1d1d6}
+#tsm-p .row .lb{flex:1;white-space:nowrap}
+#tsm-p .act{color:#007aff;cursor:pointer}
+#tsm-p input,#tsm-p select{border:0;background:none;color:#000;padding:.4em 0;outline:none;-webkit-appearance:none;appearance:none}
+#tsm-p .row input[type=text],#tsm-p .row .val{text-align:right;color:#8e8e93;flex:1;min-width:0}
+#tsm-p select.val{direction:rtl}
+#tsm-p input[type=time]{background:#eeeef0;border-radius:.4em;padding:.25em .3em;color:#000;text-align:center;width:4.3em;flex:none}
+#tsm-p input[type=time]::-webkit-calendar-picker-indicator{display:none}
+#tsm-p .row{gap:.4em}
+#tsm-p select.wt{min-width:3.2em;font-size:.9em}
+#tsm-p select.pill{background:#eeeef0;border-radius:.4em;padding:.25em .5em;text-align:center}
+#tsm-p .del{border:0;background:#ff3b30;color:#fff;width:1.3em;height:1.3em;border-radius:50%;line-height:1.3em;padding:0;font-size:.8em;flex:none}
+#tsm-p .big{display:block;width:100%;border:0;border-radius:.75em;padding:.8em;background:#007aff;color:#fff;font-weight:600;margin-top:1.4em}
+#tsm-p .big.green{background:#34c759}
+#tsm-p .big:disabled{opacity:.4}
+#tsm-p .sw{position:relative;width:2.9em;height:1.75em;flex:none}
+#tsm-p .sw input{position:absolute;opacity:0;inset:0;margin:0;z-index:1}
+#tsm-p .sw span{position:absolute;inset:0;background:#e9e9eb;border-radius:1em;transition:.2s}
+#tsm-p .sw span:after{content:"";position:absolute;width:1.5em;height:1.5em;left:.125em;top:.125em;background:#fff;border-radius:50%;box-shadow:0 .1em .25em rgba(0,0,0,.25);transition:.2s}
+#tsm-p .sw input:checked+span{background:#34c759}
+#tsm-p .sw input:checked+span:after{transform:translateX(1.15em)}
+#tsm-p details{margin-top:.2em}
+#tsm-p summary{list-style:none;color:#6d6d72;font-size:.8em;padding:.3em 1em}
+#tsm-p summary::-webkit-details-marker{display:none}
+#tsm-log{font-family:ui-monospace,Menlo,monospace;font-size:.68em!important;white-space:pre-wrap;color:#3a3a3c;background:#fff;border-radius:.6em;padding:.8em 1em;max-height:14em;overflow:auto}
+#tsm-p .note{font-size:.76em;color:#6d6d72;margin:.45em 1em 0}
 </style>
 <div id="tsm-p">
-  <div class="r" style="justify-content:space-between"><h3>TS自動入力 <span class="hint">v${VERSION}</span></h3><button class="s" id="tsm-x">閉じる</button></div>
-  <div class="r tabs"><button id="tsm-t1">入力</button><button class="s" id="tsm-t3">月末</button><button class="s" id="tsm-t2">設定</button></div>
-  <div id="tsm-log"></div>
+  <div class="grab"></div>
+  <div class="nav"><button class="lnk" id="tsm-x">閉じる</button><b>勤怠入力</b><span style="width:3em"></span></div>
+  <div class="seg"><button id="tsm-t1">入力</button><button id="tsm-t3">月末</button><button id="tsm-t2">設定</button></div>
+  <details id="tsm-ld"><summary id="tsm-ls"></summary><div id="tsm-log"></div></details>
   <div id="tsm-v1">
-    <div class="hint" id="tsm-mon"></div>
-    <h4>出勤・退勤（客先の時刻。みなし5分はTeamSpiritが自動付与）</h4>
-    <div class="r"><label id="tsm-ocr" style="flex:1;text-align:center;border-radius:.5em;padding:.6em 1em;background:#eef1f4;border:1px solid #d0d7de">📷 写真・スクショから読み取り<input type="file" accept="image/*" id="tsm-ocr-f" style="display:none"></label></div>
-    <div class="hint">客先勤怠（日付・出勤・退勤の一覧）の画面を撮影するかスクショを選ぶと、未入力の日を下に並べます。読み取り結果は必ず確認してください。</div>
-    <div id="tsm-days"></div>
-    <div class="r"><button class="s" id="tsm-add">＋日を追加</button></div>
-    <h4>社内業務（任意）</h4>
-    <div id="tsm-sh"></div>
-    <div class="r"><button class="s" id="tsm-addsh">＋社内業務</button></div>
-    <div class="r" style="margin-top:.8em"><button id="tsm-go" style="flex:1">入力開始</button></div>
+    <div class="hd" id="tsm-mon"></div>
+    <div class="grp" id="tsm-days"></div>
+    <div class="grp" style="margin-top:.8em">
+      <div class="row act" id="tsm-add">＋ 日を追加</div>
+      <label class="row act" id="tsm-ocr"><span id="tsm-ocr-t">写真から読み取る</span><input type="file" accept="image/*" id="tsm-ocr-f" style="display:none"></label>
+    </div>
+    <div class="hd">社内業務</div>
+    <div class="grp" id="tsm-sh"></div>
+    <div class="grp" style="margin-top:.8em"><div class="row act" id="tsm-addsh">＋ 社内業務を追加</div></div>
+    <button class="big" id="tsm-go">入力する</button>
   </div>
   <div id="tsm-v3" style="display:none">
-    <h4>月末の処理</h4>
-    <div class="r"><button id="tsm-sub" style="flex:1;background:#1a7f37">今月分をまとめて日次申請</button></div>
-    <div class="hint">出退勤と工数が入っていて、まだ申請していない日を1日ずつ日次申請します。就業報告の申請と月次勤務確定は、この後にTeamSpiritで手動で行ってください。</div>
+    <div class="hd">日次申請</div>
+    <div class="grp">
+      <div class="row"><span class="lb">申請できる日</span><span class="val" id="tsm-sub-ok"></span></div>
+      <div class="row"><span class="lb">要確認</span><span class="val" id="tsm-sub-ng"></span></div>
+    </div>
+    <button class="big green" id="tsm-sub">まとめて日次申請</button>
+    <div class="note">就業報告と月次勤務確定は TeamSpirit で行ってください。</div>
   </div>
   <div id="tsm-v2" style="display:none">
-    <div class="r"><button class="s" id="tsm-fetch" style="flex:1">TeamSpiritの入力済みの日から取得</button></div>
-    <div class="hint">コードはTeamSpiritの「お気に入り」に登録済みのものを使います。</div>
-    <h4>主ジョブ</h4><div class="r"><input id="c-job" style="flex:1" placeholder="例: 12345678_受注伝票"></div>
-    <div id="c-fav"></div>
-    <div class="r">知識<select id="c-k"></select>技能<select id="c-g"></select></div>
-    <h4>いつもの勤務形態</h4><div class="r"><select id="c-w" style="flex:1"></select></div>
-    <div class="r"><label><input type="checkbox" id="c-car"> マイカー通勤（在宅のみ・直行出張の日に交通費不支給を付ける）</label></div>
-    <h4>業務内容</h4><div class="r"><input id="c-n" style="flex:1"></div>
-    <div class="r"><label><input type="checkbox" id="c-req"> 勤務時間変更申請も行う</label></div>
-    <div class="r"><button id="tsm-save" style="flex:1">設定を保存</button></div>
+    <div class="grp" style="margin-top:.2em"><div class="row act" id="tsm-fetch">入力済みの日から読み込む</div></div>
+    <div class="hd">主ジョブ</div>
+    <div class="grp"><div class="row"><input type="text" id="c-job" style="text-align:left;color:#000" placeholder="12345678_受注伝票"></div></div>
+    <div class="hd">コード</div>
+    <div class="grp" id="c-fav"></div>
+    <div class="hd">評価</div>
+    <div class="grp">
+      <div class="row"><span class="lb">知識</span><select class="val" id="c-k"></select></div>
+      <div class="row"><span class="lb">技能</span><select class="val" id="c-g"></select></div>
+    </div>
+    <div class="hd">勤務</div>
+    <div class="grp">
+      <div class="row"><span class="lb">勤務形態</span><select class="val" id="c-w"></select></div>
+      <div class="row"><span class="lb">業務内容</span><input type="text" id="c-n"></div>
+      <div class="row"><span class="lb">マイカー通勤</span><label class="sw"><input type="checkbox" id="c-car"><span></span></label></div>
+      <div class="row"><span class="lb">勤務時間変更申請</span><label class="sw"><input type="checkbox" id="c-req"><span></span></label></div>
+    </div>
+    <button class="big" id="tsm-save">保存</button>
+    <div class="note" style="text-align:center">v${VERSION}</div>
   </div>
 </div>`;
   document.body.appendChild(root);
   const q = s => root.querySelector(s);
-  // 実行中の進行状況バー（画面上部の小さなバー。勤務表の動きを隠さない）
+  // 実行中の進行状況（画面上部の小さなカード。勤務表の動きを隠さない）
   const hud = document.createElement('div');
   hud.id = 'tsm-hud';
-  hud.style.cssText = `position:fixed;left:${8 * scale}px;right:${8 * scale}px;top:${8 * scale}px;z-index:2147483647;display:none;` +
-    `background:rgba(13,17,23,.92);color:#fff;border-radius:${12 * scale}px;padding:${10 * scale}px ${12 * scale}px;` +
-    `font:${15 * scale}px -apple-system,"Hiragino Sans",sans-serif;box-shadow:0 ${4 * scale}px ${16 * scale}px rgba(0,0,0,.35)`;
-  hud.innerHTML = `<div style="display:flex;align-items:center;gap:.6em"><b id="tsm-h-t" style="flex:1">入力中</b>` +
-    `<button id="tsm-h-stop" style="font:inherit;border:0;border-radius:.4em;padding:.25em .8em;background:#d1242f;color:#fff">停止</button></div>` +
-    `<div id="tsm-h-steps" style="display:flex;gap:.35em;margin:.45em 0 .35em"></div>` +
-    `<div style="height:.3em;background:#30363d;border-radius:.2em;overflow:hidden"><div id="tsm-h-bar" style="height:100%;width:0;background:#2f81f7;transition:width .3s"></div></div>` +
-    `<div id="tsm-h-msg" style="margin-top:.35em;font-size:.85em;color:#c9d1d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>`;
+  hud.style.cssText = `position:fixed;left:${10 * scale}px;right:${10 * scale}px;top:${10 * scale}px;z-index:2147483647;display:none;` +
+    `background:rgba(255,255,255,.88);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);color:#000;border-radius:${16 * scale}px;padding:${12 * scale}px ${14 * scale}px;` +
+    `font:${15 * scale}px -apple-system,"Hiragino Sans",sans-serif;box-shadow:0 ${6 * scale}px ${24 * scale}px rgba(0,0,0,.18)`;
+  hud.innerHTML = `<div style="display:flex;align-items:center;gap:.6em"><b id="tsm-h-t" style="flex:1;font-weight:600">入力中</b>` +
+    `<button id="tsm-h-stop" style="font:inherit;border:0;background:none;color:#ff3b30;padding:0">停止</button></div>` +
+    `<div id="tsm-h-steps" style="display:flex;gap:.8em;margin:.5em 0;font-size:.8em;color:#8e8e93"></div>` +
+    `<div style="height:.25em;background:#e5e5ea;border-radius:.2em;overflow:hidden"><div id="tsm-h-bar" style="height:100%;width:0;background:#007aff;transition:width .3s"></div></div>` +
+    `<div id="tsm-h-msg" style="margin-top:.4em;font-size:.78em;color:#8e8e93;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>`;
   document.body.appendChild(hud);
   const STEPS = ['申請', '出退勤', '行入力', '工数'];
   const STEP_LABEL = { 申請: '申請', 出退勤: '出退勤', 工数: '工数', 行入力: '勤務場所' };
@@ -763,28 +803,31 @@
   function drawSteps() {
     hud.querySelector('#tsm-h-steps').innerHTML = STEPS.map(k => {
       const st = stepState[k] || '';
-      const bg = st === 'run' ? '#2f81f7' : st === 'done' ? '#238636' : st === 'err' ? '#d1242f' : '#30363d';
-      const mark = st === 'done' ? '✓ ' : st === 'err' ? '× ' : st === 'run' ? '▶ ' : '';
-      return `<span style="flex:1;text-align:center;background:${bg};border-radius:.4em;padding:.2em 0;font-size:.85em">${mark}${STEP_LABEL[k]}</span>`;
+      const c = st === 'run' ? '#007aff' : st === 'done' ? '#34c759' : st === 'err' ? '#ff3b30' : '#c7c7cc';
+      const mark = st === 'done' ? '✓' : st === 'err' ? '!' : '●';
+      return `<span style="color:${st ? c : '#8e8e93'}"><span style="color:${c}">${mark}</span> ${STEP_LABEL[k]}</span>`;
     }).join('');
     const done = STEPS.filter(k => stepState[k] === 'done' || stepState[k] === 'err').length;
-    const pct = ((hudDays[0] - 1) + done / STEPS.length) / hudDays[1] * 100;
-    hud.querySelector('#tsm-h-bar').style.width = pct + '%';
+    hud.querySelector('#tsm-h-bar').style.width = ((hudDays[0] - 1) + done / STEPS.length) / hudDays[1] * 100 + '%';
   }
-  progress.day = (day, i, n) => { stepState = {}; hudDays = [i, n]; hud.querySelector('#tsm-h-t').textContent = `${day}日を入力中（${i}/${n}日）`; drawSteps(); };
+  progress.day = (day, i, n) => { stepState = {}; hudDays = [i, n]; hud.querySelector('#tsm-h-t').textContent = `${day}日を入力中` + (n > 1 ? `  ${i}/${n}` : ''); drawSteps(); };
   progress.step = (name, st) => { stepState[name] = st; drawSteps(); };
-  hud.querySelector('#tsm-h-stop').onclick = () => { progress.stop = true; hud.querySelector('#tsm-h-t').textContent = '停止します（この日の処理が終わり次第）'; };
-  const logEl = q('#tsm-log');
+  hud.querySelector('#tsm-h-stop').onclick = () => { progress.stop = true; hud.querySelector('#tsm-h-t').textContent = 'この日の処理後に停止します'; };
+
+  // ログ（折りたたみ。見出しに要約）
+  const logEl = q('#tsm-log'), logSum = q('#tsm-ls');
   const LOG_KEY = 'tsm.lastlog';
+  const summarize = t => { const l = String(t).trim().split('\n').reverse().find(x => /^(完了|日次申請|読み取り|停止|中断|ERROR)/.test(x)) || ''; return l ? l + '  ›' : '前回の記録  ›'; };
   const log = m => {
     if (logEl.dataset.prev) { logEl.textContent = ''; delete logEl.dataset.prev; }
     logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; console.log('[TSM] ' + m);
+    logSum.textContent = summarize(logEl.textContent);
     const hm = hud.querySelector('#tsm-h-msg'); if (hm) hm.textContent = m.trim();
     try { localStorage.setItem(LOG_KEY, logEl.textContent.slice(-8000)); } catch (e) {}
   };
   const opts = (arr, v) => arr.map(o => `<option${o === v ? ' selected' : ''}>${o}</option>`).join('');
 
-  function tab(n) { [1, 2, 3].forEach(k => { q('#tsm-v' + k).style.display = n === k ? '' : 'none'; q('#tsm-t' + k).className = n === k ? '' : 's'; }); }
+  function tab(n) { [1, 2, 3].forEach(k => { q('#tsm-v' + k).style.display = n === k ? '' : 'none'; q('#tsm-t' + k).className = n === k ? 'on' : ''; }); if (n === 3) updSubmit(); }
   q('#tsm-t1').onclick = () => tab(1); q('#tsm-t3').onclick = () => tab(3); q('#tsm-t2').onclick = () => { fillCfg(loadCfg()); tab(2); };
   // 入力欄タップ時にiPhoneが画面を拡大しないよう、パネル表示中は現在の倍率で固定する
   let vpMeta = null, vpOrig = null;
@@ -801,38 +844,56 @@
       }
     } catch (e) {}
   }
-  const updMonth = () => { q('#tsm-mon').textContent = '対象月: ' + (shownMonthLabel() || '(勤務表の月を表示してください)') + '（勤務表で表示中の月）'; };
+  const updMonth = () => { q('#tsm-mon').textContent = shownMonthLabel() || '勤務表の月を表示してください'; };
   const showPanel = () => { root.style.display = ''; updMonth(); lockZoom(true); };
   const hidePanel = () => { root.style.display = 'none'; lockZoom(false); };
   q('#tsm-x').onclick = hidePanel;
+  root.addEventListener('click', e => { if (e.target === root) hidePanel(); });
   window.__TSM_SHOW = showPanel;
 
-  function addDay(day = '', s = '', e = '') {
-    const r = document.createElement('div'); r.className = 'r';
+  // 日付の既定値：表示中の月が今月なら今日。時刻は前回入力した値
+  const LAST_KEY = 'tsm.lasttimes';
+  const lastTimes = () => { try { return JSON.parse(localStorage.getItem(LAST_KEY) || '{}'); } catch (e) { return {}; } };
+  const daysInMonth = () => { const ym = shownMonth(); if (!ym) return 31; const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); };
+  function defaultDay() {
+    const now = new Date(), ym = shownMonth();
+    const used = $$('.dd', q('#tsm-days')).map(s => +s.value);
+    let d = ym === `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}` ? now.getDate() : 1;
+    while (used.includes(d) && d < daysInMonth()) d++;
+    return d;
+  }
+  const dayOpts = sel => Array.from({ length: daysInMonth() }, (_, i) => `<option value="${i + 1}"${i + 1 === +sel ? ' selected' : ''}>${i + 1}日</option>`).join('');
+  function addDay(day, s, e) {
+    const lt = lastTimes();
+    day = day || defaultDay(); s = s || lt.s || '08:30'; e = e || lt.e || '17:30';
+    const r = document.createElement('div'); r.className = 'row';
     const wt = loadCfg().workType;
-    r.style.cssText = 'display:grid;grid-template-columns:2.4em 1fr auto 1fr 1.4fr 2.2em;gap:.3em;align-items:center';
-    r.innerHTML = `<input class="d" style="width:100%" inputmode="numeric" placeholder="日" value="${day}"><input class="w s1" style="width:100%" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" style="width:100%" inputmode="numeric" placeholder="退勤" value="${e}">` +
-      `<select class="wt" style="width:100%;min-width:0;padding-left:.2em;padding-right:0;font-size:.85em!important">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.short}</option>`).join('')}</select><button class="s" style="padding:.45em 0;width:100%">×</button>`;
-    r.querySelector('button').onclick = () => r.remove();
-    $$('.s1,.e1', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
+    r.innerHTML = `<button class="del">−</button><select class="dd pill">${dayOpts(day)}</select>` +
+      `<input type="time" class="s1" value="${normTime(s)}"><span style="color:#8e8e93">–</span><input type="time" class="e1" value="${normTime(e)}">` +
+      `<select class="wt val" style="flex:1">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.short}</option>`).join('')}</select>`;
+    r.querySelector('.del').onclick = () => r.remove();
     q('#tsm-days').appendChild(r);
   }
   function addSh() {
-    const r = document.createElement('div'); r.className = 'r';
-    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日">日 <select>${SHANAI_JOBS.map(j => `<option value="${j.match}">${j.label}</option>`).join('')}</select><input class="w" inputmode="numeric" placeholder="開始">〜<input class="w" inputmode="numeric" placeholder="終了"><button class="s">×</button>`;
-    r.querySelector('button').onclick = () => r.remove();
-    $$('input.w', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
+    const first = q('#tsm-days .dd');
+    const r = document.createElement('div'); r.className = 'row'; r.style.flexWrap = 'wrap'; r.style.padding = '.4em 1em';
+    r.innerHTML = `<button class="del">−</button><select class="dd pill">${dayOpts(first ? first.value : defaultDay())}</select>` +
+      `<select class="job val" style="flex:1">${SHANAI_JOBS.map(j => `<option value="${j.match}">${j.label}</option>`).join('')}</select>` +
+      `<span style="flex-basis:100%;height:0"></span><span style="width:1.8em"></span><input type="time" class="s1" value="18:00"><span style="color:#8e8e93">–</span><input type="time" class="e1" value="19:00">`;
+    r.querySelector('.del').onclick = () => r.remove();
     q('#tsm-sh').appendChild(r);
   }
   q('#tsm-add').onclick = () => addDay();
+  q('#tsm-addsh').onclick = addSh;
+
   q('#tsm-ocr-f').onchange = async e => {
     const f = e.target.files && e.target.files[0]; e.target.value = '';
     if (!f) return;
-    const lab = q('#tsm-ocr'), lab0 = lab.firstChild.textContent;
-    lab.firstChild.textContent = '読み取り中…（初回は数十秒）';
+    const t = q('#tsm-ocr-t'), t0 = t.textContent;
+    t.textContent = '読み取り中…';
     try {
-      const got = await ocrFile(f, m => { lab.firstChild.textContent = '読み取り中… ' + m; });
-      if (!got.length) { alert('日付と時刻を読み取れませんでした。画面全体がまっすぐ写るように撮り直してください'); return; }
+      const got = await ocrFile(f, m => { const p = /(\d+)%/.exec(m); t.textContent = '読み取り中…' + (p ? ` ${p[1]}%` : ''); });
+      if (!got.length) { alert('読み取れませんでした'); return; }
       const skip = [], use = [];
       for (const g of got) {
         const r = findRow(g.day);
@@ -840,18 +901,25 @@
         const same = toMin(cellTime(r, 'start')) === toMin(g.start) && [0, 5].includes(toMin(cellTime(r, 'end')) - toMin(g.end)) && hasRealKousu(r);
         if (isSubmitted(r) || same) skip.push(g.day); else use.push(g);
       }
-      $$('.r', q('#tsm-days')).forEach(r => { if (!$$('input', r).some(i => i.value)) r.remove(); });
+      q('#tsm-days').innerHTML = '';
       use.forEach(g => addDay(g.day, g.start, g.end));
-      if (!$$('.r', q('#tsm-days')).length) addDay();
-      log(`読み取り: ${got.length}日分 → 入力対象 ${use.length}日（${use.map(g => g.day).join(',') || 'なし'}）` + (skip.length ? ` / 入力済み・申請済みで除外 ${skip.join(',')}` : ''));
-      alert(`${use.length}日分を読み取りました。日付と時刻を確認してから「入力開始」を押してください。`);
-    } catch (err) { alert('読み取りに失敗: ' + err.message); }
-    finally { lab.firstChild.textContent = lab0; }
+      if (!use.length) addDay();
+      log(`読み取り: ${use.length}日（${use.map(g => g.day).join(',') || 'なし'}）` + (skip.length ? ` / 入力済み ${skip.join(',')}` : ''));
+      if (!use.length) alert('未入力の日はありませんでした');
+    } catch (err) { alert('読み取りに失敗しました\n' + err.message); }
+    finally { t.textContent = t0; }
   };
+
+  function updSubmit() {
+    const { ok, warn } = submitTargets();
+    q('#tsm-sub-ok').textContent = ok.length ? ok.join(', ') : 'なし';
+    q('#tsm-sub-ng').textContent = warn.length ? warn.join(', ') : 'なし';
+    q('#tsm-sub').disabled = !ok.length;
+  }
   q('#tsm-sub').onclick = async () => {
     const { ok, warn } = submitTargets();
-    if (!ok.length) { alert('日次申請できる日がありません' + (warn.length ? `\n（工数が未入力か出退勤と合わない日: ${warn.join(',')}）` : '')); return; }
-    if (!confirm(`${shownMonthLabel()} の ${ok.join(',')}日 を日次申請します。` + (warn.length ? `\n\n工数が未入力か出退勤と合わないため除外: ${warn.join(',')}日` : '') + '\n\n申請後に直すには「申請取消」が必要です。よろしいですか？')) return;
+    if (!ok.length) return;
+    if (!confirm(`${ok.length}日分を日次申請します（${ok.join(', ')}日）\n申請後の修正には申請取消が必要です`)) return;
     q('#tsm-sub').disabled = true; logEl.textContent = '';
     root.style.display = 'none'; hud.style.display = ''; progress.stop = false;
     log(`TS自動入力 v${VERSION} 日次申請`);
@@ -859,24 +927,22 @@
     for (let i = 0; i < ok.length; i++) {
       if (progress.stop) { log('停止しました（残りは未申請）'); break; }
       const day = ok[i];
-      hud.querySelector('#tsm-h-t').textContent = `${day}日を日次申請中（${i + 1}/${ok.length}日）`;
+      hud.querySelector('#tsm-h-t').textContent = `${day}日を申請中  ${i + 1}/${ok.length}`;
       hud.querySelector('#tsm-h-steps').innerHTML = '';
       hud.querySelector('#tsm-h-bar').style.width = (i / ok.length * 100) + '%';
-      try { if (await submitDay(day, log)) { n++; log(`  ${day}日 申請 ✓`); } else log(`  ⚠ ${day}日 申請状態を確認できません（勤務表で確認してください）`); }
+      try { if (await submitDay(day, log)) { n++; log(`  ${day}日 申請 ✓`); } else log(`  ⚠ ${day}日 申請状態を確認できません`); }
       catch (err) { log(`  ${day}日 ERR ${err.message}`); log('中断しました'); break; }
     }
-    log(`日次申請: ${n}/${ok.length} 日` + (warn.length ? ` / 除外 ${warn.join(',')}日` : ''));
-    if (n) log('※ 続けて就業報告タブで「集計」→「申請」、その後「月次勤務確定」を手動で行ってください');
-    hud.style.display = 'none'; root.style.display = ''; q('#tsm-sub').disabled = false; q('#tsm-p').scrollTop = 0;
+    log(`日次申請: ${n}/${ok.length} 日` + (warn.length ? ` / 要確認 ${warn.join(',')}日` : ''));
+    hud.style.display = 'none'; root.style.display = ''; q('#tsm-ld').open = true; updSubmit(); q('#tsm-p').scrollTop = 0;
   };
-  q('#tsm-addsh').onclick = addSh;
 
   function fillCfg(c) {
     q('#c-job').value = c.jobMatch || '';
-    q('#c-fav').innerHTML = FAV_KEYS.map(k => `<div class="r"><span style="width:9em">${k}</span><input data-k="${k}" class="w" style="width:6em" inputmode="numeric" value="${(c.favorites || {})[k] || ''}" placeholder="6桁"></div>`).join('');
+    q('#c-fav').innerHTML = FAV_KEYS.map(k => `<div class="row"><span class="lb">${k.replace('業務種別_', '')}</span><input type="text" data-k="${k}" inputmode="numeric" value="${(c.favorites || {})[k] || ''}" placeholder="6桁"></div>`).join('');
     const lv = ['', 'S', 'A', 'B', 'C', 'D', 'Z'];
     q('#c-k').innerHTML = opts(lv, c.picklists.知識); q('#c-g').innerHTML = opts(lv, c.picklists.技能);
-    q('#c-w').innerHTML = WORK_TYPES.map(w => `<option value="${w.id}"${w.id === c.workType ? ' selected' : ''}>${w.label} → ${w.basho}${w.biko ? '／備考「' + w.biko + '」' : ''}</option>`).join('');
+    q('#c-w').innerHTML = WORK_TYPES.map(w => `<option value="${w.id}"${w.id === c.workType ? ' selected' : ''}>${w.label}</option>`).join('');
     q('#c-car').checked = !!c.myCar;
     q('#c-n').value = c.gyomuNaiyo || '';
     q('#c-req').checked = c.dailyRequest !== false;
@@ -887,46 +953,52 @@
   }
   q('#tsm-save').onclick = () => {
     const c = readCfg(); const miss = [];
-    if (!c.jobMatch) miss.push('主ジョブ'); FAV_KEYS.forEach(k => { if (!c.favorites[k]) miss.push(k); });
+    if (!c.jobMatch) miss.push('主ジョブ'); FAV_KEYS.forEach(k => { if (!c.favorites[k]) miss.push(k.replace('業務種別_', '')); });
     if (!c.picklists.知識) miss.push('知識'); if (!c.picklists.技能) miss.push('技能');
     if (!c.gyomuNaiyo) miss.push('業務内容');
-    if (miss.length) { alert('未入力: ' + miss.join('、')); return; }
-    saveCfg(c); alert('保存しました'); tab(1);
+    if (miss.length) { alert('未入力の項目があります\n' + miss.join('、')); return; }
+    saveCfg(c); $$('.wt', q('#tsm-days')).forEach(s => { s.value = c.workType; }); tab(1);
   };
   q('#tsm-fetch').onclick = async () => {
-    q('#tsm-fetch').disabled = true; root.style.display = 'none';
-    try { const r = await fetchSettings(log); if (r) { fillCfg(Object.assign(readCfg(), r)); alert('取得しました。確認して「設定を保存」を押してください'); } else alert('工数入力済みの日が見つかりません'); }
-    catch (e) { alert('取得失敗: ' + e.message); }
-    root.style.display = ''; q('#tsm-fetch').disabled = false;
+    root.style.display = 'none';
+    try { const r = await fetchSettings(log); if (r) fillCfg(Object.assign(readCfg(), r)); else alert('工数が入力済みの日がありません'); }
+    catch (e) { alert('読み込みに失敗しました\n' + e.message); }
+    root.style.display = '';
   };
 
   q('#tsm-go').onclick = async () => {
     const cfg = loadCfg();
-    if (!cfg.jobMatch) { alert('先に「設定」を保存してください'); tab(2); fillCfg(cfg); return; }
+    if (!cfg.jobMatch) { fillCfg(cfg); tab(2); return; }
     const ym = shownMonth();
-    if (!ym) { alert('勤務表の月が読み取れません'); return; }
-    const days = $$('.r', q('#tsm-days')).map(r => { const i = $$('input', r); return { date: `${ym}-${String(+i[0].value).padStart(2, '0')}`, start: normTime(i[1].value), end: normTime(i[2].value), workType: r.querySelector('select.wt').value, shanai: [] }; })
-      .filter(d => +d.date.slice(8) >= 1 && toMin(d.start) != null && toMin(d.end) != null);
-    if (!days.length) { alert('有効な行がありません'); return; }
-    for (const r of $$('.r', q('#tsm-sh'))) {
-      const i = $$('input', r); const dn = +i[0].value; const d = days.find(x => +x.date.slice(8) === dn);
-      if (!dn) continue; if (!d) { alert(dn + '日の出退勤がありません'); return; }
-      d.shanai.push({ job: r.querySelector('select').value, start: normTime(i[1].value), end: normTime(i[2].value) });
+    if (!ym) { alert('勤務表の月を表示してください'); return; }
+    const rowDate = r => `${ym}-${String(+r.querySelector('.dd').value).padStart(2, '0')}`;
+    const days = $$('.row', q('#tsm-days')).map(r => ({ date: rowDate(r), start: normTime(r.querySelector('.s1').value), end: normTime(r.querySelector('.e1').value), workType: r.querySelector('.wt').value, shanai: [] }))
+      .filter(d => toMin(d.start) != null && toMin(d.end) != null);
+    if (!days.length) { alert('日を追加してください'); return; }
+    if (new Set(days.map(d => d.date)).size !== days.length) { alert('同じ日が2回あります'); return; }
+    for (const r of $$('.row', q('#tsm-sh'))) {
+      const dn = +r.querySelector('.dd').value; const d = days.find(x => +x.date.slice(8) === dn);
+      if (!d) { alert(`${dn}日の出退勤がありません`); return; }
+      d.shanai.push({ job: r.querySelector('.job').value, start: normTime(r.querySelector('.s1').value), end: normTime(r.querySelector('.e1').value) });
     }
     updMonth();
-    if (!confirm(`${shownMonthLabel() || ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。\n入力済みの出退勤は上書きします。よろしいですか？`)) return;
+    if (!confirm(`${days.map(d => +d.date.slice(8)).join(', ')}日を入力します\n入力済みの出退勤は上書きされます`)) return;
+    try { const l = days[days.length - 1]; localStorage.setItem(LAST_KEY, JSON.stringify({ s: l.start, e: l.end })); } catch (e) {}
     q('#tsm-go').disabled = true; logEl.textContent = '';
-    root.style.display = 'none'; // 操作中は勤務表を表示し、上部に進行状況バー
+    root.style.display = 'none';
     progress.stop = false; hud.style.display = '';
     log(`TS自動入力 v${VERSION}`);
     try { await processDays(days, cfg, log); } catch (e) { log('ERROR ' + e.message); }
     hud.style.display = 'none';
-    root.style.display = ''; q('#tsm-go').disabled = false; updMonth(); q('#tsm-p').scrollTop = 0;
+    root.style.display = ''; q('#tsm-go').disabled = false; updMonth(); q('#tsm-ld').open = true; q('#tsm-p').scrollTop = 0;
   };
 
   updMonth(); lockZoom(true);
   addDay();
-  try { const last = localStorage.getItem(LOG_KEY); if (last) { logEl.textContent = '（前回のログ）\n' + last.replace(/^(（前回のログ）\n)+/, ''); logEl.dataset.prev = '1'; } } catch (e) {}
+  try { const last = localStorage.getItem(LOG_KEY); if (last) { logEl.textContent = last.replace(/^(（前回のログ）\n)+/, ''); logEl.dataset.prev = '1'; logSum.textContent = summarize(last); } else q('#tsm-ld').style.display = 'none'; } catch (e) {}
+  // ログが出たら折りたたみ欄を表示
+  new MutationObserver(() => { q('#tsm-ld').style.display = ''; }).observe(logEl, { childList: true, characterData: true, subtree: true });
+  tab(1);
   if (!loadCfg().jobMatch) { tab(2); fillCfg(loadCfg()); }
   window.TSM = { processDays, fetchSettings, loadCfg, saveCfg, findRow, VERSION };
 })();
