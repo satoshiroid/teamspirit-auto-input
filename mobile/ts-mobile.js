@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.5';
+  const VERSION = '0.1.6';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -81,15 +81,26 @@
   // ---------- 設定（この端末のlocalStorageのみ） ----------
   const FAV_KEYS = ['製品分野', '業務区分', '業務種別_技術要素１', '業務種別_技術要素２', '業務種別_技術要素3', 'アウトプット名称'];
   const SHANAI_JOBS = [
-    { label: '労務懇談会', match: '社内業務_労務懇談会' },
+    { label: '労務懇談会（無償）', match: '労務懇談会 無償' },
+    { label: '労務懇談会（有償）', match: '労務懇談会 有償' },
     { label: '定期健康診断', match: '社内業務_定期健康診断' },
     { label: '代表者連絡会', match: '社内業務_代表者連絡会' },
     { label: '客先所定内移動時間', match: '客先所定内移動時間' },
     { label: '個人面談', match: '社内業務_個人面談' },
   ];
   const KINMU = ['出社', '在宅：客先業務', '在宅：社内業務のみ', 'その他'];
+  // 入力ルール（2026年12月〜）: 客先業務日は「出社」を使わない。交通費不支給はマイカー通勤者のみ
+  const WORK_TYPES = [
+    { id: 'office', label: '出社のみ', basho: '在宅：社内業務のみ', biko: '', kotsuhi: false },
+    { id: 'am', label: '出社/在宅（AM在宅）', basho: '在宅：客先業務', biko: 'AM在宅', kotsuhi: false },
+    { id: 'pm', label: '出社/在宅（PM在宅）', basho: '在宅：客先業務', biko: 'PM在宅', kotsuhi: false },
+    { id: 'home', label: '在宅のみ', basho: '在宅：客先業務', biko: '', kotsuhi: true },
+    { id: 'trip', label: '出張', basho: '在宅：社内業務のみ', biko: '出張', kotsuhi: false },
+    { id: 'tripd', label: '出張（直行）', basho: '在宅：社内業務のみ', biko: '出張', kotsuhi: true },
+  ];
+  const wtype = id => WORK_TYPES.find(w => w.id === id) || WORK_TYPES[0];
   const CFG_KEY = 'tsm.config.v1';
-  const defCfg = () => ({ jobMatch: '', favorites: {}, picklists: { 知識: '', 技能: '' }, kinmuBasho: '', gyomuNaiyo: '', dailyRequest: true });
+  const defCfg = () => ({ jobMatch: '', favorites: {}, picklists: { 知識: '', 技能: '' }, kinmuBasho: '', gyomuNaiyo: '', dailyRequest: true, workType: 'office', myCar: false });
   const loadCfg = () => { try { return Object.assign(defCfg(), JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) { return defCfg(); } };
   const saveCfg = c => { try { localStorage.setItem(CFG_KEY, JSON.stringify(c)); } catch (e) {} };
 
@@ -99,6 +110,13 @@
   function findRow(day) {
     return $$(ROW).find(r => { const em = r.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-date em'); return em && em.textContent.trim() === String(day); });
   }
+  // 見出しの文字（例: 備考・手当）から、その日の行の同じ列のセルを返す
+  function colCell(row, label) {
+    const ths = $$('thead th').filter(th => txt(th) === label);
+    for (const th of ths) { const c = row.cells[th.cellIndex]; if (c) return c; }
+    return null;
+  }
+  const isSubmitted = row => { const b = row.querySelector(`${BASE}__button button`); return !!(b && b.disabled); };
   const shownMonthLabel = () => { const s = $$('select').find(s => [...s.options].some(o => /年.*月/.test(o.text))); return s ? s.options[s.selectedIndex].text : ''; };
   const shownMonth = () => { const s = $$('select').find(s => [...s.options].some(o => /年.*月/.test(o.text))); return s ? s.value.slice(0, 7) : ''; };
   const modal = title => $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(d => !title || txt(d).includes(title)).pop();
@@ -153,6 +171,15 @@
     await sleep(600);
   }
 
+  // 必要な休憩（みなし5分を含めて6時間超→45分、8時間超→60分）に対する不足分。既定の休憩は12:00-13:00
+  function breakShortage(start, clientEnd, postwork) {
+    const s = toMin(start), e = toMin(clientEnd); if (s == null || e == null || e <= s) return 0;
+    const lunch = Math.max(0, Math.min(e, 780) - Math.max(s, 720));
+    const work = (e - s) - lunch + postwork.reduce((a, x) => a + durMin(x), 0) + 5;
+    const need = work > 480 ? 60 : work > 360 ? 45 : 0;
+    return Math.max(0, need - lunch);
+  }
+
   function splitSocials(d) {
     const ce = toMin(d.end);
     const all = (d.shanai || []).filter(s => s && s.job && s.start && s.end).sort((a, b) => toMin(a.start) - toMin(b.start));
@@ -161,7 +188,7 @@
   }
   const durMin = s => Math.max(0, (toMin(s.end) || 0) - (toMin(s.start) || 0));
 
-  async function addFusyuro(dlg, bs, be, log, label) {
+  async function addFusyuro(dlg, bs, be, log, label, kind = '不就労') {
     bs = normTime(bs); be = normTime(be);
     if (toMin(be) == null || toMin(bs) == null || toMin(be) <= toMin(bs)) return;
     const ex = $$('input.commons-fields-att-time-field', dlg).map(i => i.value);
@@ -174,7 +201,7 @@
       setValue(t[t.length - 2], bs); commit(t[t.length - 2]); await sleep(400);
       setValue(t[t.length - 1], be); commit(t[t.length - 1]); await sleep(400);
       const dd = $$('[class*="DropdownButton__Button"]', dlg).pop();
-      if (dd) { click(dd); await sleep(700); await chooseOption('不就労'); }
+      if (dd && kind !== '休憩') { click(dd); await sleep(700); await chooseOption(kind); }
       log(`    ${label} ${bs}-${be} 追加`);
     } else log(`    ⚠ ${label} ${bs}-${be} の追加に失敗（手動で入れてください）`);
   }
@@ -188,7 +215,12 @@
     const start = normTime(d.start);
     const clientEnd = normTime(d.end);
     // 退勤は客先終了（業務後の社内業務があればその終了）。みなし5分はTeamSpiritが自動で付ける。
-    const out = postwork.length ? normTime(postwork[postwork.length - 1].end) : clientEnd;
+    let out = postwork.length ? normTime(postwork[postwork.length - 1].end) : clientEnd;
+    // 休憩不足（入力ルール）: 退勤の後ろに不足分の休憩を入れ、その終わりを退勤にする（13:00-19:00 → 休憩19:00-19:45・退勤19:45）
+    const short = breakShortage(start, clientEnd, postwork);
+    if (short && postwork.length) log(`  ⚠ 休憩が${short}分不足しています。業務後の社内業務がある日は手動で休憩を入れてください`);
+    else if (short) { log(`  休憩が${short}分不足 → 休憩 ${clientEnd}-${fmt(toMin(clientEnd) + short)} を追加し、そこを退勤にします`); out = fmt(toMin(clientEnd) + short); }
+    d._breakShort = short && !postwork.length ? short : 0;
     if (had) {
       // 同じ値（退勤はみなし5分込みの表示も同じ扱い）なら保存し直さない
       if (!postwork.length && toMin(st) === toMin(start) && [0, 5].includes(toMin(en) - toMin(out))) { log(`  出退勤は同じ値で入力済み（${st}-${en}）`); return; }
@@ -205,6 +237,7 @@
     t = $$('input.commons-fields-att-time-field', dlg);
     setValue(t[1], out); commit(t[1]); await sleep(600);
     if (postwork.length) { await sleep(800); await addFusyuro(dlg, clientEnd, postwork[0].start, log, '移動(不就労)'); }
+    if (d._breakShort) { await sleep(800); await addFusyuro(dlg, clientEnd, out, log, '休憩(不足分)', '休憩'); }
     const save = btnByText('保存', dlg).pop();
     click(save);
     await sleep(1500); await waitSpinner();
@@ -228,7 +261,7 @@
     return total != null && work != null && total !== work;
   }
   const jobRows = () => $$('[class*="TaskRowWrapper"]').filter(vis);
-  const jobRow = key => jobRows().find(w => txt(w).includes(key));
+  const jobRow = key => jobRows().find(w => String(key).split(/\s+/).filter(Boolean).every(k => txt(w).includes(k)));
 
   async function openSummary(day) {
     await waitSpinner(); await sleep(1200);
@@ -267,6 +300,25 @@
     return chosen;
   }
 
+  const hasAll = (t, key) => String(key).split(/\s+/).filter(Boolean).every(k => t.includes(k));
+  // 工数画面で「ジョブを追加」→カテゴリ（例: 社内業務）→名前に key の語をすべて含むジョブを選ぶ
+  async function addJobByName(key, category, log) {
+    if (jobRow(key)) return true;
+    const add = leafByText('ジョブを追加').pop();
+    if (!add) throw new Error('「ジョブを追加」がありません');
+    click(add); await sleep(3000);
+    const dlg = modal();
+    const search = dlg && dlg.querySelector('input');
+    if (search) { setValue(search, category); pressEnter(search); await sleep(2000); }
+    const cat = leafByText(category, dlg).pop(); if (cat) { click(cat); await sleep(2000); }
+    const hit = $$('*', dlg).filter(e => e.children.length === 0 && vis(e)).find(e => hasAll(txt(e), key));
+    if (!hit) { const c = btnByText('キャンセル', dlg).pop(); c && click(c); await sleep(800); log(`    ⚠ ジョブ「${key.replace(' ', '・')}」が見つかりません（手動で追加してください）`); return false; }
+    log(`    ジョブ「${txt(hit)}」を追加`);
+    click(hit); await sleep(600);
+    click(btnByText('決定', dlg).pop()); await sleep(2500);
+    return !!(await waitFor(() => jobRow(key), 8000));
+  }
+
   async function pickFavorite(key, code, log) {
     const fb = btnByText('お気に入りから検索').pop(); fb && click(fb); await sleep(900);
     const s = $$('input[placeholder*="Enter"]').filter(vis).pop();
@@ -282,6 +334,7 @@
   const hierTitle = () => (leafByText('', document, false).map(txt).find(t => /選択$/.test(t) && t.length <= 16) || '');
 
   async function setRange(key, start, end, log) {
+    if (!jobRow(key)) await addJobByName(key, '社内業務', log);
     const w = jobRow(key); if (!w) { log(`    「${key}」の行なし（スキップ）`); return; }
     let t = $$('input.commons-fields-att-time-field', w);
     if (t.length >= 2 && /\d/.test(t[0].value) && /\d/.test(t[1].value)) { log(`    ${key} は入力済み（保持）`); return; }
@@ -378,17 +431,42 @@
     throw new Error('勤務パターンが反映されず工数を保存できませんでした（申請状況を確認してください）');
   }
 
-  async function doRowFields(day, cfg, log) {
+  async function doRowFields(day, d, cfg, log) {
+    const w = wtype(d.workType || cfg.workType);
     const row = findRow(day);
     const gi = row.querySelector(`${BASE}__text input`);
     const dd = row.querySelector(`${BASE}__dropdown [class*="DropdownButton__Button"]`);
-    const curG = gi ? gi.value : '', curB = dd ? txt(dd) : '';
-    if (curG && curB) { log(`  勤務場所/業務内容は入力済み（保持: ${curB}）`); return; }
-    if (!curG && cfg.gyomuNaiyo && gi) { setValue(gi, cfg.gyomuNaiyo); commit(gi); }
-    if (!curB && cfg.kinmuBasho && dd) { click(dd); await sleep(900); await chooseOption(cfg.kinmuBasho); }
-    const sb = row.querySelector(`${BASE}__button button`); sb && click(sb);
-    await sleep(2500); await waitSpinner();
-    log(`  勤務場所=${cfg.kinmuBasho} / 業務内容 / 行保存`);
+    const bkCell = colCell(row, '備考');
+    const bk = bkCell && bkCell.querySelector('input,textarea');
+    let changed = false;
+    if (gi && !gi.value && cfg.gyomuNaiyo) { setValue(gi, cfg.gyomuNaiyo); commit(gi); changed = true; }
+    if (dd && txt(dd) !== w.basho) { click(dd); await sleep(900); if (await chooseOption(w.basho)) { changed = true; log(`  勤務場所=${w.basho}（${w.label}）`); } else log(`  ⚠ 勤務場所「${w.basho}」を選べません`); }
+    else log(`  勤務場所は ${w.basho}（${w.label}）`);
+    if (bk && w.biko && !bk.value.includes(w.biko)) { setValue(bk, bk.value ? `${bk.value} ${w.biko}` : w.biko); commit(bk); changed = true; log(`  備考に「${w.biko}」`); }
+    else if (!bk && w.biko) log(`  ⚠ 備考欄が見つかりません（「${w.biko}」を手動で記入）`);
+    if (changed) { const sb = row.querySelector(`${BASE}__button button`); sb && click(sb); await sleep(2500); await waitSpinner(); log('  行保存'); }
+    if (w.kotsuhi && cfg.myCar) await doKotsuhi(day, log);
+  }
+
+  // 手当「交通費不支給」にチェック＋数量1（マイカー通勤者の在宅のみ・直行出張）
+  async function doKotsuhi(day, log) {
+    const cell = colCell(findRow(day), '手当');
+    const btn = cell && cell.querySelector('button');
+    if (!btn) { log('  ⚠ 手当の＋が見つかりません（交通費不支給は手動で）'); return; }
+    click(btn);
+    const dlg = await waitFor(() => modal('手当'), 8000);
+    if (!dlg) { log('  ⚠ 手当画面が開きません（交通費不支給は手動で）'); return; }
+    await sleep(800);
+    const tr = $$('tr,[role="row"],[class*="Row"]', dlg).filter(r => txt(r).includes('交通費不支給')).sort((x, y) => txt(x).length - txt(y).length)[0];
+    const cb = tr && tr.querySelector('input[type="checkbox"]');
+    const num = tr && [...tr.querySelectorAll('input')].find(i => i.type !== 'checkbox');
+    if (!cb || !num) { await cleanup(); log('  ⚠ 交通費不支給の欄が見つかりません（手動で）'); return; }
+    if (!cb.checked) { click(cb); await sleep(400); }
+    setValue(num, '1'); commit(num); await sleep(400);
+    const ok = btnByText('登録', dlg).pop();
+    if (!ok) { await cleanup(); log('  ⚠ 手当の登録ボタンがありません'); return; }
+    click(ok); await sleep(1500); await waitSpinner();
+    log('  交通費不支給 ✓（数量1）');
   }
 
   // 進捗表示フック（パネル側で差し替え）。stop が true になったら次の日の前で止める
@@ -403,15 +481,17 @@
       progress.day(day, di + 1, days.length);
       log(`== ${d.date} ==`);
       if (!findRow(day)) { log('  行が見つかりません（表示中の月を確認）'); res.push(false); continue; }
+      if (isSubmitted(findRow(day))) { log('  日次申請済みのため変更しません（直す場合は申請取消をしてから）'); res.push(false); continue; }
       let ok = true;
       const step = async (name, fn) => { progress.step(name, 'run'); try { await fn(); progress.step(name, 'done'); } catch (e) { ok = false; progress.step(name, 'err'); log(`  ${name}ERR ${e.message}`); await cleanup(); } };
       if (cfg.dailyRequest !== false) await step('申請', () => doRequest(day, log));
       await step('出退勤', () => doAttendance(day, d, log));
+      await step('行入力', () => doRowFields(day, d, cfg, log));
       await step('工数', () => doKousuRetry(day, d, cfg, log));
-      await step('行入力', () => doRowFields(day, cfg, log));
       res.push(ok);
     }
     log(`完了: ${res.filter(Boolean).length}/${res.length} 日 成功`);
+    if (res.some(Boolean)) log('※ 内容を確認し、出退勤時間の欄から「日次申請」をしてください（1日ずつ）');
     return res;
   }
 
@@ -477,7 +557,8 @@
     <h4>主ジョブ</h4><div class="r"><input id="c-job" style="flex:1" placeholder="例: 12345678_受注伝票"></div>
     <div id="c-fav"></div>
     <div class="r">知識<select id="c-k"></select>技能<select id="c-g"></select></div>
-    <h4>勤務場所</h4><div class="r"><select id="c-b" style="flex:1"></select></div>
+    <h4>いつもの勤務形態</h4><div class="r"><select id="c-w" style="flex:1"></select></div>
+    <div class="r"><label><input type="checkbox" id="c-car"> マイカー通勤（在宅のみ・直行出張の日に交通費不支給を付ける）</label></div>
     <h4>業務内容</h4><div class="r"><input id="c-n" style="flex:1"></div>
     <div class="r"><label><input type="checkbox" id="c-req"> 勤務時間変更申請も行う</label></div>
     <div class="r"><button id="tsm-save" style="flex:1">設定を保存</button></div>
@@ -497,7 +578,7 @@
     `<div style="height:.3em;background:#30363d;border-radius:.2em;overflow:hidden"><div id="tsm-h-bar" style="height:100%;width:0;background:#2f81f7;transition:width .3s"></div></div>` +
     `<div id="tsm-h-msg" style="margin-top:.35em;font-size:.85em;color:#c9d1d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>`;
   document.body.appendChild(hud);
-  const STEPS = ['申請', '出退勤', '工数', '行入力'];
+  const STEPS = ['申請', '出退勤', '行入力', '工数'];
   const STEP_LABEL = { 申請: '申請', 出退勤: '出退勤', 工数: '工数', 行入力: '勤務場所' };
   let stepState = {}, hudDays = [1, 1];
   function drawSteps() {
@@ -548,7 +629,9 @@
 
   function addDay(day = '', s = '', e = '') {
     const r = document.createElement('div'); r.className = 'r';
-    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日" value="${day}">日 <input class="w s1" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" inputmode="numeric" placeholder="退勤" value="${e}"><button class="s">×</button>`;
+    const wt = loadCfg().workType;
+    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日" value="${day}">日 <input class="w s1" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" inputmode="numeric" placeholder="退勤" value="${e}"><button class="s">×</button>` +
+      `<select class="wt" style="flex-basis:100%">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.label}</option>`).join('')}</select>`;
     r.querySelector('button').onclick = () => r.remove();
     $$('.s1,.e1', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
     q('#tsm-days').appendChild(r);
@@ -568,19 +651,20 @@
     q('#c-fav').innerHTML = FAV_KEYS.map(k => `<div class="r"><span style="width:9em">${k}</span><input data-k="${k}" class="w" style="width:6em" inputmode="numeric" value="${(c.favorites || {})[k] || ''}" placeholder="6桁"></div>`).join('');
     const lv = ['', 'S', 'A', 'B', 'C', 'D', 'Z'];
     q('#c-k').innerHTML = opts(lv, c.picklists.知識); q('#c-g').innerHTML = opts(lv, c.picklists.技能);
-    q('#c-b').innerHTML = opts([''].concat(KINMU), c.kinmuBasho);
+    q('#c-w').innerHTML = WORK_TYPES.map(w => `<option value="${w.id}"${w.id === c.workType ? ' selected' : ''}>${w.label} → ${w.basho}${w.biko ? '／備考「' + w.biko + '」' : ''}</option>`).join('');
+    q('#c-car').checked = !!c.myCar;
     q('#c-n').value = c.gyomuNaiyo || '';
     q('#c-req').checked = c.dailyRequest !== false;
   }
   function readCfg() {
     const fav = {}; $$('[data-k]', root).forEach(i => { if (i.value.trim()) fav[i.dataset.k] = i.value.trim(); });
-    return { jobMatch: q('#c-job').value.trim(), favorites: fav, picklists: { 知識: q('#c-k').value, 技能: q('#c-g').value }, kinmuBasho: q('#c-b').value, gyomuNaiyo: q('#c-n').value.trim(), dailyRequest: q('#c-req').checked };
+    return { jobMatch: q('#c-job').value.trim(), favorites: fav, picklists: { 知識: q('#c-k').value, 技能: q('#c-g').value }, kinmuBasho: wtype(q('#c-w').value).basho, workType: q('#c-w').value, myCar: q('#c-car').checked, gyomuNaiyo: q('#c-n').value.trim(), dailyRequest: q('#c-req').checked };
   }
   q('#tsm-save').onclick = () => {
     const c = readCfg(); const miss = [];
     if (!c.jobMatch) miss.push('主ジョブ'); FAV_KEYS.forEach(k => { if (!c.favorites[k]) miss.push(k); });
     if (!c.picklists.知識) miss.push('知識'); if (!c.picklists.技能) miss.push('技能');
-    if (!c.kinmuBasho) miss.push('勤務場所'); if (!c.gyomuNaiyo) miss.push('業務内容');
+    if (!c.gyomuNaiyo) miss.push('業務内容');
     if (miss.length) { alert('未入力: ' + miss.join('、')); return; }
     saveCfg(c); alert('保存しました'); tab(1);
   };
@@ -593,10 +677,10 @@
 
   q('#tsm-go').onclick = async () => {
     const cfg = loadCfg();
-    if (!cfg.jobMatch || !cfg.kinmuBasho) { alert('先に「設定」を保存してください'); tab(2); fillCfg(cfg); return; }
+    if (!cfg.jobMatch) { alert('先に「設定」を保存してください'); tab(2); fillCfg(cfg); return; }
     const ym = shownMonth();
     if (!ym) { alert('勤務表の月が読み取れません'); return; }
-    const days = $$('.r', q('#tsm-days')).map(r => { const i = $$('input', r); return { date: `${ym}-${String(+i[0].value).padStart(2, '0')}`, start: normTime(i[1].value), end: normTime(i[2].value), shanai: [] }; })
+    const days = $$('.r', q('#tsm-days')).map(r => { const i = $$('input', r); return { date: `${ym}-${String(+i[0].value).padStart(2, '0')}`, start: normTime(i[1].value), end: normTime(i[2].value), workType: r.querySelector('select.wt').value, shanai: [] }; })
       .filter(d => +d.date.slice(8) >= 1 && toMin(d.start) != null && toMin(d.end) != null);
     if (!days.length) { alert('有効な行がありません'); return; }
     for (const r of $$('.r', q('#tsm-sh'))) {
