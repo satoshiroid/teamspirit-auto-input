@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.8';
+  const VERSION = '0.1.9';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -777,6 +777,7 @@
   const logEl = q('#tsm-log');
   const LOG_KEY = 'tsm.lastlog';
   const log = m => {
+    if (logEl.dataset.prev) { logEl.textContent = ''; delete logEl.dataset.prev; }
     logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; console.log('[TSM] ' + m);
     const hm = hud.querySelector('#tsm-h-msg'); if (hm) hm.textContent = m.trim();
     try { localStorage.setItem(LOG_KEY, logEl.textContent.slice(-8000)); } catch (e) {}
@@ -925,7 +926,7 @@
 
   updMonth(); lockZoom(true);
   addDay();
-  try { const last = localStorage.getItem(LOG_KEY); if (last) logEl.textContent = '（前回のログ）\n' + last; } catch (e) {}
+  try { const last = localStorage.getItem(LOG_KEY); if (last) { logEl.textContent = '（前回のログ）\n' + last.replace(/^(（前回のログ）\n)+/, ''); logEl.dataset.prev = '1'; } } catch (e) {}
   if (!loadCfg().jobMatch) { tab(2); fillCfg(loadCfg()); }
   window.TSM = { processDays, fetchSettings, loadCfg, saveCfg, findRow, VERSION };
 })();
