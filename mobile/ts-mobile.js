@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.7';
+  const VERSION = '0.1.8';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -91,12 +91,12 @@
   const KINMU = ['出社', '在宅：客先業務', '在宅：社内業務のみ', 'その他'];
   // 入力ルール（2026年12月〜）: 客先業務日は「出社」を使わない。交通費不支給はマイカー通勤者のみ
   const WORK_TYPES = [
-    { id: 'office', label: '出社のみ', basho: '在宅：社内業務のみ', biko: '', kotsuhi: false },
-    { id: 'am', label: '出社/在宅（AM在宅）', basho: '在宅：客先業務', biko: 'AM在宅', kotsuhi: false },
-    { id: 'pm', label: '出社/在宅（PM在宅）', basho: '在宅：客先業務', biko: 'PM在宅', kotsuhi: false },
-    { id: 'home', label: '在宅のみ', basho: '在宅：客先業務', biko: '', kotsuhi: true },
-    { id: 'trip', label: '出張', basho: '在宅：社内業務のみ', biko: '出張', kotsuhi: false },
-    { id: 'tripd', label: '出張（直行）', basho: '在宅：社内業務のみ', biko: '出張', kotsuhi: true },
+    { id: 'office', short: '出社', label: '出社のみ', basho: '在宅：社内業務のみ', biko: '', kotsuhi: false },
+    { id: 'am', short: 'AM在宅', label: '出社/在宅（AM在宅）', basho: '在宅：客先業務', biko: 'AM在宅', kotsuhi: false },
+    { id: 'pm', short: 'PM在宅', label: '出社/在宅（PM在宅）', basho: '在宅：客先業務', biko: 'PM在宅', kotsuhi: false },
+    { id: 'home', short: '在宅', label: '在宅のみ', basho: '在宅：客先業務', biko: '', kotsuhi: true },
+    { id: 'trip', short: '出張', label: '出張', basho: '在宅：社内業務のみ', biko: '出張', kotsuhi: false },
+    { id: 'tripd', short: '直行出張', label: '出張（直行）', basho: '在宅：社内業務のみ', biko: '出張', kotsuhi: true },
   ];
   const wtype = id => WORK_TYPES.find(w => w.id === id) || WORK_TYPES[0];
   const CFG_KEY = 'tsm.config.v1';
@@ -704,14 +704,14 @@
 #tsm-p input,#tsm-p select{border:1px solid #d0d7de;border-radius:.4em;padding:.45em .5em;background:#fff;color:#1f2328}
 #tsm-p button{border:0;border-radius:.5em;padding:.6em 1em;background:#0b66c3;color:#fff}
 #tsm-p button.s{background:#eef1f4;color:#1f2328;border:1px solid #d0d7de}
-#tsm-p .w{width:4.6em;text-align:center}#tsm-p .d{width:3.2em;text-align:center}
+#tsm-p .w{width:4.2em;text-align:center;padding-left:.2em;padding-right:.2em}#tsm-p .d{width:2.6em;text-align:center;padding-left:.2em;padding-right:.2em}
 #tsm-log:empty{display:none}#tsm-log{background:#0d1117;color:#c9d1d9;font-family:ui-monospace,monospace;font-size:.75em!important;white-space:pre-wrap;border-radius:.5em;padding:.6em;max-height:16em;overflow:auto;margin-top:.6em}
 #tsm-p .hint{font-size:.8em;color:#57606a}
 #tsm-p .tabs button{flex:1}
 </style>
 <div id="tsm-p">
   <div class="r" style="justify-content:space-between"><h3>TS自動入力 <span class="hint">v${VERSION}</span></h3><button class="s" id="tsm-x">閉じる</button></div>
-  <div class="r tabs"><button id="tsm-t1">入力</button><button class="s" id="tsm-t2">設定</button></div>
+  <div class="r tabs"><button id="tsm-t1">入力</button><button class="s" id="tsm-t3">月末</button><button class="s" id="tsm-t2">設定</button></div>
   <div id="tsm-log"></div>
   <div id="tsm-v1">
     <div class="hint" id="tsm-mon"></div>
@@ -724,7 +724,9 @@
     <div id="tsm-sh"></div>
     <div class="r"><button class="s" id="tsm-addsh">＋社内業務</button></div>
     <div class="r" style="margin-top:.8em"><button id="tsm-go" style="flex:1">入力開始</button></div>
-    <h4 style="margin-top:2em">月末の処理</h4>
+  </div>
+  <div id="tsm-v3" style="display:none">
+    <h4>月末の処理</h4>
     <div class="r"><button id="tsm-sub" style="flex:1;background:#1a7f37">今月分をまとめて日次申請</button></div>
     <div class="hint">出退勤と工数が入っていて、まだ申請していない日を1日ずつ日次申請します。就業報告の申請と月次勤務確定は、この後にTeamSpiritで手動で行ってください。</div>
   </div>
@@ -781,8 +783,8 @@
   };
   const opts = (arr, v) => arr.map(o => `<option${o === v ? ' selected' : ''}>${o}</option>`).join('');
 
-  function tab(n) { q('#tsm-v1').style.display = n === 1 ? '' : 'none'; q('#tsm-v2').style.display = n === 2 ? '' : 'none'; q('#tsm-t1').className = n === 1 ? '' : 's'; q('#tsm-t2').className = n === 2 ? '' : 's'; }
-  q('#tsm-t1').onclick = () => tab(1); q('#tsm-t2').onclick = () => { fillCfg(loadCfg()); tab(2); };
+  function tab(n) { [1, 2, 3].forEach(k => { q('#tsm-v' + k).style.display = n === k ? '' : 'none'; q('#tsm-t' + k).className = n === k ? '' : 's'; }); }
+  q('#tsm-t1').onclick = () => tab(1); q('#tsm-t3').onclick = () => tab(3); q('#tsm-t2').onclick = () => { fillCfg(loadCfg()); tab(2); };
   // 入力欄タップ時にiPhoneが画面を拡大しないよう、パネル表示中は現在の倍率で固定する
   let vpMeta = null, vpOrig = null;
   function lockZoom(on) {
@@ -807,8 +809,9 @@
   function addDay(day = '', s = '', e = '') {
     const r = document.createElement('div'); r.className = 'r';
     const wt = loadCfg().workType;
-    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日" value="${day}">日 <input class="w s1" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" inputmode="numeric" placeholder="退勤" value="${e}"><button class="s">×</button>` +
-      `<select class="wt" style="flex-basis:100%">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.label}</option>`).join('')}</select>`;
+    r.style.flexWrap = 'nowrap'; r.style.gap = '.3em';
+    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日" value="${day}"><input class="w s1" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" inputmode="numeric" placeholder="退勤" value="${e}">` +
+      `<select class="wt" style="flex:1;min-width:0;padding-left:.2em;padding-right:.2em">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.short}</option>`).join('')}</select><button class="s" style="padding:.45em .6em">×</button>`;
     r.querySelector('button').onclick = () => r.remove();
     $$('.s1,.e1', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
     q('#tsm-days').appendChild(r);
