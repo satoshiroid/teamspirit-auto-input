@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.1.9';
+  const VERSION = '0.1.10';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -810,9 +810,9 @@
   function addDay(day = '', s = '', e = '') {
     const r = document.createElement('div'); r.className = 'r';
     const wt = loadCfg().workType;
-    r.style.flexWrap = 'nowrap'; r.style.gap = '.3em';
-    r.innerHTML = `<input class="d" inputmode="numeric" placeholder="日" value="${day}"><input class="w s1" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" inputmode="numeric" placeholder="退勤" value="${e}">` +
-      `<select class="wt" style="flex:1;min-width:0;padding-left:.2em;padding-right:.2em">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.short}</option>`).join('')}</select><button class="s" style="padding:.45em .6em">×</button>`;
+    r.style.cssText = 'display:grid;grid-template-columns:2.4em 1fr auto 1fr 1.4fr 2.2em;gap:.3em;align-items:center';
+    r.innerHTML = `<input class="d" style="width:100%" inputmode="numeric" placeholder="日" value="${day}"><input class="w s1" style="width:100%" inputmode="numeric" placeholder="出勤" value="${s}">〜<input class="w e1" style="width:100%" inputmode="numeric" placeholder="退勤" value="${e}">` +
+      `<select class="wt" style="width:100%;min-width:0;padding-left:.2em;padding-right:0;font-size:.85em!important">${WORK_TYPES.map(w => `<option value="${w.id}"${w.id === wt ? ' selected' : ''}>${w.short}</option>`).join('')}</select><button class="s" style="padding:.45em 0;width:100%">×</button>`;
     r.querySelector('button').onclick = () => r.remove();
     $$('.s1,.e1', r).forEach(i => i.addEventListener('blur', () => { i.value = normTime(i.value); }));
     q('#tsm-days').appendChild(r);
