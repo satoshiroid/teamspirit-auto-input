@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.2.1';
+  const VERSION = '0.2.2';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -646,6 +646,16 @@
     const total = toMin(txt(findRow(day).querySelector('[data-testid="timesheet-pc__daily-summary-button__task-time"]')));
     return total != null && total === work;
   }
+  // TeamSpiritのエラー表示（他の画面と作りが違うため、「エラー」の見出しとOKボタンの組で探す）
+  function tsError() {
+    for (const b of $$('button').filter(vis).filter(x => txt(x) === 'OK' && !x.closest('#tsm-root'))) {
+      for (let e = b.parentElement, i = 0; e && e !== document.body && i < 8; e = e.parentElement, i++) {
+        const t = txt(e);
+        if (/^[×✕\s]*エラー/.test(t)) return { text: t.replace(/^[×✕\s]*エラー\s*/, '').replace(/\s*OK$/, '').slice(0, 160), ok: b };
+      }
+    }
+    return null;
+  }
   async function submitDay(day, log) {
     const dlg = await openTimeDlg(day);
     const abort = async msg => { await cleanup(); throw new Error(msg); };
@@ -654,8 +664,13 @@
     if (!b) { log('    画面のボタン: ' + $$('button', dlg).filter(vis).map(txt).filter(Boolean).join(' / ')); await abort('申請ボタンが見つかりません'); }
     click(b); await sleep(1500);
     // 確認・コメント入力の画面が出たら進める。エラー表示は閉じずに中断できるよう内容を残す
+    const failOnError = async () => {
+      const er = tsError(); if (!er) return;
+      click(er.ok); await sleep(600); await cleanup();
+      const e = new Error(er.text); e.pending = er.text.includes('承認待ち'); throw e;
+    };
     for (let i = 0; i < 3; i++) {
-      await waitSpinner();
+      await waitSpinner(); await failOnError();
       const c = $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(m => !isTimeDlg(m)).pop();
       if (!c) break;
       const t = txt(c);
@@ -665,7 +680,8 @@
       click(go); await sleep(1500);
     }
     await waitSpinner();
-    const done = await waitFor(() => { const m = modal('勤務時間入力'); return isSubmitted(findRow(day)) || (m && !txt(m).includes('未申請') && /申請中|承認待ち|承認済み|申請取消|承認取消/.test(txt(m))); }, 6000);
+    const done = await waitFor(() => { if (tsError()) return true; const m = modal('勤務時間入力'); return isSubmitted(findRow(day)) || (m && !txt(m).includes('未申請') && /申請中|承認待ち|承認済み|申請取消|承認取消/.test(txt(m))); }, 6000);
+    await failOnError();
     if (modal('勤務時間入力')) await cleanup();
     await sleep(800);
     return !!done;
@@ -963,7 +979,7 @@
     q('#tsm-sub').disabled = true; logEl.textContent = '';
     root.style.display = 'none'; hud.style.display = ''; progress.stop = false;
     log(`TS自動入力 v${VERSION} 日次申請`);
-    let n = 0;
+    let n = 0; const wait = [];
     for (let i = 0; i < ok.length; i++) {
       if (progress.stop) { log('停止しました（残りは未申請）'); break; }
       const day = ok[i];
@@ -971,9 +987,14 @@
       hud.querySelector('#tsm-h-steps').innerHTML = '';
       hud.querySelector('#tsm-h-bar').style.width = (i / ok.length * 100) + '%';
       try { if (await submitDay(day, log)) { n++; log(`  ${day}日 申請 ✓`); } else { log(`  ⚠ ${day}日 申請状態を確認できません（勤務表で確認してください）`); log('中断しました'); break; } }
-      catch (err) { log(`  ${day}日 ERR ${err.message}`); log('中断しました'); break; }
+      catch (err) {
+        // 勤務時間変更などが承認待ちの日は、申請されていないことが確実なので飛ばして次へ
+        if (err.pending) { wait.push(day); log(`  ${day}日 承認待ちの申請があるため見送り`); continue; }
+        log(`  ${day}日 ERR ${err.message}`); log('中断しました'); break;
+      }
     }
-    log(`日次申請: ${n}/${ok.length} 日` + (warn.length ? ` / 要確認 ${warn.join(',')}日` : ''));
+    if (wait.length) log(`${wait.join(', ')}日は、勤務時間変更などが承認された後にもう一度実行してください`);
+    log(`日次申請: ${n}/${ok.length} 日` + (wait.length ? ` / 承認待ち ${wait.join(',')}日` : '') + (warn.length ? ` / 要確認 ${warn.join(',')}日` : ''));
     hud.style.display = 'none'; root.style.display = ''; q('#tsm-ld').open = true; updSubmit(); q('#tsm-p').scrollTop = 0;
   };
 
