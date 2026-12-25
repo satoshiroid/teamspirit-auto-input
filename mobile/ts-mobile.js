@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.2.0';
+  const VERSION = '0.2.1';
   if (window.__TSM_LOADED) {
     // 同じ版ならパネルを再表示。古い版が読み込まれたままなら、実行中でない限り新しい版に差し替える
     const busy = document.querySelector('#tsm-go');
@@ -619,26 +619,56 @@
     }
     return { ok, warn };
   }
-  async function submitDay(day, log) {
+  // 日次申請は「勤務時間入力」画面の「申請」ボタン（未申請バッジの帯の右側）。
+  // 取り消しに手間がかかるため、日付と未申請の状態を確かめてから1回だけ押す
+  const SUBMIT_LABELS = ['日次申請', '申請'];
+  const isTimeDlg = m => txt(m).startsWith('勤務時間入力');
+  async function openTimeDlg(day) {
     const row = findRow(day);
+    if (!row) throw new Error('行が見つかりません');
     await waitSpinner();
     click(row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time button') || row.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-start-time'));
-    const dlg = await waitFor(() => modal('勤務時間入力'), 8000);
-    if (!dlg) throw new Error('勤務時間入力が開きません');
-    await sleep(800);
-    const b = $$('button', dlg).filter(vis).find(x => txt(x) === '日次申請');
-    if (!b) { log('    画面のボタン: ' + $$('button', dlg).filter(vis).map(txt).filter(Boolean).join(' / ')); await cleanup(); throw new Error('「日次申請」ボタンが見つかりません'); }
+    if (!await waitFor(() => modal('勤務時間入力'), 8000)) throw new Error('勤務時間入力が開きません');
+    await sleep(800); await waitSpinner();
+    const dlg = modal('勤務時間入力');
+    if (!dlg) throw new Error('勤務時間入力が閉じました');
+    if (!new RegExp(`/0?${day}\\s*[(（]`).test(txt(dlg))) { const t = txt(dlg).slice(0, 40); await cleanup(); throw new Error(`開いた画面の日付が違います（${t}）`); }
+    return dlg;
+  }
+  // 勤務表の行には不就労が出ないため、画面の休憩・不就労をすべて引いた時間で工数と照合する
+  async function kousuOkByDialog(day) {
+    const dlg = await openTimeDlg(day);
+    const t = $$('input.commons-fields-att-time-field', dlg).map(i => toMin(i.value));
+    await cleanup(); await sleep(500);
+    if (t.length < 2 || t[0] == null || t[1] == null) return false;
+    let work = t[1] - t[0];
+    for (let i = 2; i + 1 < t.length; i += 2) if (t[i] != null && t[i + 1] != null) work -= t[i + 1] - t[i];
+    const total = toMin(txt(findRow(day).querySelector('[data-testid="timesheet-pc__daily-summary-button__task-time"]')));
+    return total != null && total === work;
+  }
+  async function submitDay(day, log) {
+    const dlg = await openTimeDlg(day);
+    const abort = async msg => { await cleanup(); throw new Error(msg); };
+    if (!txt(dlg).includes('未申請')) await abort('未申請の状態ではありません');
+    const b = await waitFor(() => $$('button', dlg).filter(vis).find(x => !x.disabled && SUBMIT_LABELS.includes(txt(x))), 5000);
+    if (!b) { log('    画面のボタン: ' + $$('button', dlg).filter(vis).map(txt).filter(Boolean).join(' / ')); await abort('申請ボタンが見つかりません'); }
     click(b); await sleep(1500);
-    // コメント入力などの確認画面が出たら申請・OK
+    // 確認・コメント入力の画面が出たら進める。エラー表示は閉じずに中断できるよう内容を残す
     for (let i = 0; i < 3; i++) {
-      const c = $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(m => m !== dlg).pop();
-      const go = c && ($$('button', c).filter(vis).find(x => ['申請', 'OK', 'はい'].includes(txt(x))));
-      if (!go) break; click(go); await sleep(1500);
+      await waitSpinner();
+      const c = $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(m => !isTimeDlg(m)).pop();
+      if (!c) break;
+      const t = txt(c);
+      if (/エラー|できません|失敗/.test(t)) await abort('TeamSpirit: ' + t.slice(0, 120));
+      const go = $$('button', c).filter(vis).find(x => ['日次申請', '申請', 'OK', 'はい'].includes(txt(x)));
+      if (!go) { log('    確認画面: ' + t.slice(0, 120)); break; }
+      click(go); await sleep(1500);
     }
-    await waitSpinner(); await sleep(800);
+    await waitSpinner();
+    const done = await waitFor(() => { const m = modal('勤務時間入力'); return isSubmitted(findRow(day)) || (m && !txt(m).includes('未申請') && /申請中|承認待ち|承認済み|申請取消|承認取消/.test(txt(m))); }, 6000);
     if (modal('勤務時間入力')) await cleanup();
     await sleep(800);
-    return isSubmitted(findRow(day));
+    return !!done;
   }
 
   // 進捗表示フック（パネル側で差し替え）。stop が true になったら次の日の前で止める
@@ -914,12 +944,22 @@
     const { ok, warn } = submitTargets();
     q('#tsm-sub-ok').textContent = ok.length ? ok.join(', ') : 'なし';
     q('#tsm-sub-ng').textContent = warn.length ? warn.join(', ') : 'なし';
-    q('#tsm-sub').disabled = !ok.length;
+    q('#tsm-sub').disabled = !ok.length && !warn.length;
   }
   q('#tsm-sub').onclick = async () => {
     const { ok, warn } = submitTargets();
-    if (!ok.length) return;
-    if (!confirm(`${ok.length}日分を日次申請します（${ok.join(', ')}日）\n申請後の修正には申請取消が必要です`)) return;
+    const recheck = warn.filter(d => hasRealKousu(findRow(d)));
+    if (recheck.length) {
+      const b = q('#tsm-sub'), label = b.textContent;
+      b.disabled = true; b.textContent = '確認中…'; root.style.display = 'none';
+      for (const d of recheck) {
+        try { if (await kousuOkByDialog(d)) { warn.splice(warn.indexOf(d), 1); ok.push(d); } } catch (e) { await cleanup(); }
+      }
+      ok.sort((x, y) => x - y);
+      b.disabled = false; b.textContent = label; root.style.display = '';
+    }
+    if (!ok.length) { alert('申請できる日がありません'); return; }
+    if (!confirm(`${ok.length}日分を日次申請します（${ok.join(', ')}日）${warn.length ? `\n要確認のため除外: ${warn.join(', ')}日` : ''}\n申請後の修正には申請取消が必要です`)) return;
     q('#tsm-sub').disabled = true; logEl.textContent = '';
     root.style.display = 'none'; hud.style.display = ''; progress.stop = false;
     log(`TS自動入力 v${VERSION} 日次申請`);
@@ -930,7 +970,7 @@
       hud.querySelector('#tsm-h-t').textContent = `${day}日を申請中  ${i + 1}/${ok.length}`;
       hud.querySelector('#tsm-h-steps').innerHTML = '';
       hud.querySelector('#tsm-h-bar').style.width = (i / ok.length * 100) + '%';
-      try { if (await submitDay(day, log)) { n++; log(`  ${day}日 申請 ✓`); } else log(`  ⚠ ${day}日 申請状態を確認できません`); }
+      try { if (await submitDay(day, log)) { n++; log(`  ${day}日 申請 ✓`); } else { log(`  ⚠ ${day}日 申請状態を確認できません（勤務表で確認してください）`); log('中断しました'); break; } }
       catch (err) { log(`  ${day}日 ERR ${err.message}`); log('中断しました'); break; }
     }
     log(`日次申請: ${n}/${ok.length} 日` + (warn.length ? ` / 要確認 ${warn.join(',')}日` : ''));
